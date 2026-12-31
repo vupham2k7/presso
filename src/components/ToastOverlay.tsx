@@ -1,5 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
-import { FolderOpen, X } from "lucide-react";
+import { CheckCircle, FolderOpen, Info, WarningCircle, X } from "@phosphor-icons/react";
 import type { I18nStrings } from "../i18n";
 
 export interface ToastMessage {
@@ -12,44 +11,73 @@ export interface ToastMessage {
 interface ToastOverlayProps {
   toast: ToastMessage | null;
   t: I18nStrings;
+  onReveal: (path: string) => void;
   onDismiss: () => void;
 }
 
-export function ToastOverlay({ toast, t, onDismiss }: ToastOverlayProps) {
+export function ToastOverlay({
+  toast,
+  t,
+  onReveal,
+  onDismiss,
+}: ToastOverlayProps) {
   if (!toast) return null;
 
   return (
     <div
-      className="adw-toast fixed bottom-5 left-1/2 flex items-center gap-3 px-4 py-2.5 rounded-[12px] border z-50"
+      role="status"
+      aria-live="polite"
+      className="toast-surface fixed bottom-4 left-1/2 flex items-center gap-3 px-4 py-3 rounded-[12px] border z-50 max-w-[calc(100%-32px)]"
       style={{
-        backgroundColor: "var(--surface-card)",
-        borderColor: "var(--border-strong)",
+        backgroundColor: "var(--popover-bg)",
+        borderColor: "var(--divider-subtle)",
         boxShadow: "var(--shadow-popover)",
-        color: "var(--text-primary)",
+        color: "var(--ink-primary)",
       }}
     >
-      <span className="text-[13px] font-medium">{toast.text}</span>
+      {toast.kind === "success" ? (
+        <CheckCircle
+          size={16}
+          weight="fill"
+          style={{ color: "var(--state-saved)", flexShrink: 0 }}
+        />
+      ) : toast.kind === "error" ? (
+        <WarningCircle
+          size={16}
+          weight="fill"
+          style={{ color: "var(--state-danger)", flexShrink: 0 }}
+        />
+      ) : (
+        <Info
+          size={16}
+          style={{ color: "var(--ink-secondary)", flexShrink: 0 }}
+        />
+      )}
+
+      <span className="text-[13px] truncate">{toast.text}</span>
+
       {toast.revealPath && (
         <button
           type="button"
-          className="adw-btn h-[26px] px-2.5 text-[12px]"
+          className="btn shrink-0"
           onClick={() => {
-            invoke("reveal_in_explorer", { path: toast.revealPath });
+            onReveal(toast.revealPath!);
             onDismiss();
           }}
         >
-          <FolderOpen size={13} strokeWidth={1.5} />
+          <FolderOpen size={16} />
           <span>{t.openFolder}</span>
         </button>
       )}
+
       <button
         type="button"
         onClick={onDismiss}
-        className="p-0.5 cursor-pointer"
-        style={{ color: "var(--text-muted)" }}
-        aria-label="Dismiss"
+        className="flex size-6 items-center justify-center rounded-[4px] border-0 bg-transparent cursor-pointer shrink-0"
+        style={{ color: "var(--ink-muted)" }}
+        aria-label={t.dismissLabel}
       >
-        <X size={14} />
+        <X size={16} />
       </button>
     </div>
   );

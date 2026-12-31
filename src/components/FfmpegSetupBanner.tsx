@@ -1,4 +1,4 @@
-import { Download, Loader2 } from "lucide-react";
+import { CircleNotch, DownloadSimple, WarningCircle } from "@phosphor-icons/react";
 import type { I18nStrings } from "../i18n";
 
 interface FfmpegSetupBannerProps {
@@ -7,30 +7,38 @@ interface FfmpegSetupBannerProps {
   onInstall: () => void;
 }
 
-export function FfmpegSetupBanner({ t, isInstalling, onInstall }: FfmpegSetupBannerProps) {
+export function FfmpegSetupBanner({
+  t,
+  isInstalling,
+  onInstall,
+}: FfmpegSetupBannerProps) {
   return (
     <div
-      className="flex items-center justify-between gap-4 px-4 py-2 border-b text-[12.5px]"
+      className="flex flex-wrap items-center justify-between gap-3 px-4 py-2 border-b text-[13px]"
       style={{
-        backgroundColor: "var(--semantic-warn-soft)",
-        borderColor: "var(--border-hairline)",
-        color: "var(--text-primary)",
+        backgroundColor: "var(--state-warning-bg)",
+        borderColor: "var(--divider-subtle)",
+        color: "var(--ink-primary)",
       }}
     >
-      <div className="min-w-0">
-        <span className="font-medium">{t.ffmpegBannerTitle}. </span>
-        <span style={{ color: "var(--text-secondary)" }}>{t.ffmpegBannerDesc}</span>
+      <div className="flex items-center gap-2 min-w-0">
+        <WarningCircle
+          size={16}
+          weight="fill"
+          style={{ color: "var(--state-warning)", flexShrink: 0 }}
+        />
+        <span className="truncate">{t.ffmpegBannerTitle}</span>
       </div>
       <button
         type="button"
-        className="adw-btn adw-btn-primary h-[28px] shrink-0 text-[12px]"
+        className="btn btn-primary shrink-0"
         onClick={onInstall}
         disabled={isInstalling}
       >
         {isInstalling ? (
-          <Loader2 size={13} className="animate-spin" />
+          <CircleNotch size={16} className="animate-spin" />
         ) : (
-          <Download size={13} strokeWidth={1.75} />
+          <DownloadSimple size={16} />
         )}
         <span>{isInstalling ? t.installing : t.installFfmpeg}</span>
       </button>

@@ -19,6 +19,8 @@ pub fn run() {
             commands::start_batch,
             commands::cancel_batch,
             commands::reveal_in_explorer,
+            commands::open_with_default_app,
+            commands::open_parent_folder,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Presso");

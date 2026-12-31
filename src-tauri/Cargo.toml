@@ -1,6 +1,6 @@
 [package]
 name = "presso"
-version = "0.1.0"
+version = "0.2.0"
 description = "Fast, quiet GNOME-inspired media compressor, resizer, cropper, trimmer, and converter"
 authors = ["Ray <vupham2k7>"]
 license = "MIT"

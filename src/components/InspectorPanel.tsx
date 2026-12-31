@@ -1,5 +1,5 @@
+import { ArrowClockwise, FolderOpen, Play, Stop } from "@phosphor-icons/react";
 import * as Switch from "@radix-ui/react-switch";
-import { FolderOpen, Play, RotateCw, Square } from "lucide-react";
 import type { I18nStrings } from "../i18n";
 import type {
   AudioFormat,
@@ -19,6 +19,7 @@ interface InspectorPanelProps {
   queueCount: number;
   isProcessing: boolean;
   hw: HwCapabilities;
+  className?: string;
   t: I18nStrings;
   onChange: (next: JobOptions) => void;
   onPickOutputDir: () => void;
@@ -35,12 +36,15 @@ const ASPECTS: { label: string; ratio: number | null }[] = [
   { label: "4:5", ratio: 4 / 5 },
 ];
 
+type PresetId = "balanced" | "high" | "discord" | "email";
+
 export function InspectorPanel({
   options,
   selectedItem,
   queueCount,
   isProcessing,
   hw,
+  className = "",
   t,
   onChange,
   onPickOutputDir,
@@ -51,23 +55,39 @@ export function InspectorPanel({
     onChange({ ...options, [key]: val });
   };
 
-  const applyPreset = (preset: "balanced" | "high" | "discord" | "email" | "lossless") => {
+  const activePreset: PresetId | null =
+    options.targetSizeMb === 7.5
+      ? "discord"
+      : options.targetSizeMb === 24
+        ? "email"
+        : options.targetSizeMb === null && options.quality === 78 && !options.pngLossy
+          ? "balanced"
+          : options.targetSizeMb === null && options.quality === 92 && !options.pngLossy
+            ? "high"
+            : null;
+
+  const applyPreset = (preset: PresetId) => {
     if (preset === "balanced") {
       onChange({ ...options, quality: 78, targetSizeMb: null, pngLossy: false });
     } else if (preset === "high") {
       onChange({ ...options, quality: 92, targetSizeMb: null, pngLossy: false });
     } else if (preset === "discord") {
       onChange({ ...options, quality: 70, targetSizeMb: 7.5 });
-    } else if (preset === "email") {
-      onChange({ ...options, quality: 75, targetSizeMb: 24 });
     } else {
-      onChange({ ...options, quality: 100, targetSizeMb: null, pngLossy: false });
+      onChange({ ...options, quality: 75, targetSizeMb: 24 });
     }
   };
 
   const applyAspect = (ratio: number | null) => {
     if (!ratio || !selectedItem?.width || !selectedItem?.height) {
-      update("crop", { ...options.crop, enabled: true, x: 0.1, y: 0.1, width: 0.8, height: 0.8 });
+      update("crop", {
+        ...options.crop,
+        enabled: true,
+        x: 0.1,
+        y: 0.1,
+        width: 0.8,
+        height: 0.8,
+      });
       return;
     }
     const imgRatio = selectedItem.width / selectedItem.height;
@@ -93,76 +113,87 @@ export function InspectorPanel({
 
   return (
     <aside
-      className="flex w-[312px] shrink-0 flex-col border-l"
+      className={`flex w-full lg:w-[300px] shrink-0 flex-col lg:border-l min-h-0 ${className}`}
       style={{
-        backgroundColor: "var(--surface-sidebar)",
-        borderColor: "var(--border-hairline)",
+        backgroundColor: "var(--panel-bg)",
+        borderColor: "var(--divider-subtle)",
       }}
     >
-      <div className="adw-scroll flex-1 p-3 flex flex-col gap-3">
-        {/* COMPRESS */}
+      {/* Flat, quiet panel with zero nested cards — groups separated by 16px & 1px hairlines */}
+      <div className="scroll-region flex-1 p-4 flex flex-col gap-4 min-h-0">
         {options.mode === "compress" && (
           <>
-            <section className="flex flex-col gap-1.5">
-              <span className="text-[12px] font-medium px-1" style={{ color: "var(--text-secondary)" }}>
-                {t.presets}
-              </span>
-              <div className="grid grid-cols-2 gap-1.5">
-                {[
-                  { id: "balanced" as const, label: t.presetBalanced },
-                  { id: "high" as const, label: t.presetHigh },
-                  { id: "discord" as const, label: t.presetDiscord },
-                  { id: "email" as const, label: t.presetEmail },
-                ].map((p) => (
+            <div className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  { id: "balanced", label: t.presetBalanced },
+                  { id: "high", label: t.presetHigh },
+                  { id: "discord", label: t.presetDiscord },
+                  { id: "email", label: t.presetEmail },
+                ] as const
+              ).map((p) => {
+                const isActive = activePreset === p.id;
+                return (
                   <button
                     key={p.id}
                     type="button"
+                    aria-pressed={isActive}
                     onClick={() => applyPreset(p.id)}
-                    className="adw-btn h-[30px] text-[12px] justify-start"
-                    style={{ backgroundColor: "var(--surface-card)" }}
+                    className={`btn justify-start ${isActive ? "btn-preset-active" : ""}`}
                   >
                     {p.label}
                   </button>
-                ))}
-              </div>
-            </section>
+                );
+              })}
+            </div>
 
-            <section className="adw-card divide-y" style={{ borderColor: "var(--border-hairline)" }}>
-              <div className="p-3 flex flex-col gap-2">
+            <div
+              className="border-t pt-4 flex flex-col gap-4"
+              style={{ borderColor: "var(--divider-subtle)" }}
+            >
+              <div className="flex flex-col gap-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-[13px] font-medium">{t.quality}</span>
-                  <span className="font-mono tabular-nums text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                  <label htmlFor="quality-range" className="text-[13px] font-medium">
+                    {t.quality}
+                  </label>
+                  <span
+                    className="tabular-nums text-[12px]"
+                    style={{ color: "var(--ink-secondary)" }}
+                  >
                     {options.quality}%
                   </span>
                 </div>
                 <input
+                  id="quality-range"
                   type="range"
                   min={10}
                   max={100}
                   value={options.quality}
                   onChange={(e) => update("quality", Number(e.target.value))}
-                  className="adw-range"
+                  className="range"
                 />
               </div>
 
-              <div className="p-3 flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-[13px] font-medium">{t.pngLossy}</div>
-                  <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                    {t.pngLossyDesc}
-                  </div>
-                </div>
+              <div className="flex items-center justify-between gap-3">
+                <label htmlFor="png-lossy" className="text-[13px] cursor-pointer">
+                  {t.pngLossy}
+                </label>
                 <Switch.Root
-                  className="adw-switch"
+                  id="png-lossy"
+                  className="switch"
                   checked={options.pngLossy}
                   onCheckedChange={(v) => update("pngLossy", v)}
                 >
-                  <Switch.Thumb className="adw-switch-thumb" />
+                  <Switch.Thumb className="switch-thumb" />
                 </Switch.Root>
               </div>
 
-              <div className="p-3 flex flex-col gap-1.5">
-                <label className="text-[12.5px] font-medium" htmlFor="target-mb">
+              <div className="flex items-center justify-between gap-3">
+                <label
+                  htmlFor="target-mb"
+                  className="text-[13px]"
+                  style={{ color: "var(--ink-primary)" }}
+                >
                   {t.targetSize}
                 </label>
                 <input
@@ -173,70 +204,87 @@ export function InspectorPanel({
                   placeholder={t.targetSizePlaceholder}
                   value={options.targetSizeMb ?? ""}
                   onChange={(e) =>
-                    update("targetSizeMb", e.target.value === "" ? null : Number(e.target.value))
+                    update(
+                      "targetSizeMb",
+                      e.target.value === "" ? null : Number(e.target.value)
+                    )
                   }
-                  className="adw-input font-mono tabular-nums w-full"
+                  className="field tabular-nums w-24 text-right"
                 />
               </div>
 
-              <div className="p-3 flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-[13px] font-medium">{t.stripMeta}</div>
-                  <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                    {t.stripMetaDesc}
-                  </div>
-                </div>
+              <div className="flex items-center justify-between gap-3">
+                <label htmlFor="strip-meta" className="text-[13px] cursor-pointer">
+                  {t.stripMeta}
+                </label>
                 <Switch.Root
-                  className="adw-switch"
+                  id="strip-meta"
+                  className="switch"
                   checked={options.stripMetadata}
                   onCheckedChange={(v) => update("stripMetadata", v)}
                 >
-                  <Switch.Thumb className="adw-switch-thumb" />
+                  <Switch.Thumb className="switch-thumb" />
                 </Switch.Root>
               </div>
-            </section>
+            </div>
 
-            <section className="adw-card p-3 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="text-[13px] font-medium">{t.useGpu}</div>
-                <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                  {hasGpu ? `${hw.recommendedEncoder}` : t.useGpuDesc}
-                </div>
+            <div
+              className="border-t pt-4 flex items-center justify-between gap-3"
+              style={{ borderColor: "var(--divider-subtle)" }}
+            >
+              <div className="flex flex-col gap-1 min-w-0">
+                <label htmlFor="use-gpu" className="text-[13px] cursor-pointer">
+                  {t.useGpu}
+                </label>
+                <span
+                  className="text-[12px] tabular-nums truncate"
+                  style={{ color: "var(--ink-muted)" }}
+                >
+                  {hasGpu ? hw.recommendedEncoder : t.cpuOnly}
+                </span>
               </div>
               <Switch.Root
-                className="adw-switch"
+                id="use-gpu"
+                className="switch"
                 checked={options.useGpu}
                 onCheckedChange={(v) => update("useGpu", v)}
               >
-                <Switch.Thumb className="adw-switch-thumb" />
+                <Switch.Thumb className="switch-thumb" />
               </Switch.Root>
-            </section>
+            </div>
           </>
         )}
 
-        {/* RESIZE & CROP */}
         {options.mode === "resize_crop" && (
           <>
-            <section className="adw-card divide-y" style={{ borderColor: "var(--border-hairline)" }}>
-              <div className="p-3 flex items-center justify-between">
-                <span className="text-[13px] font-medium">{t.enableResize}</span>
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <label htmlFor="enable-resize" className="text-[13px] font-medium cursor-pointer">
+                  {t.enableResize}
+                </label>
                 <Switch.Root
-                  className="adw-switch"
+                  id="enable-resize"
+                  className="switch"
                   checked={options.resize.enabled}
                   onCheckedChange={(v) =>
                     update("resize", { ...options.resize, enabled: v })
                   }
                 >
-                  <Switch.Thumb className="adw-switch-thumb" />
+                  <Switch.Thumb className="switch-thumb" />
                 </Switch.Root>
               </div>
 
-              <div className="p-3 grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 <div className="flex flex-col gap-1">
-                  <label className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                  <label
+                    htmlFor="resize-width"
+                    className="text-[12px]"
+                    style={{ color: "var(--ink-muted)" }}
+                  >
                     {t.width} (px)
                   </label>
                   <input
+                    id="resize-width"
                     type="number"
                     min={16}
                     placeholder="Auto"
@@ -248,14 +296,19 @@ export function InspectorPanel({
                         width: e.target.value ? Number(e.target.value) : null,
                       })
                     }
-                    className="adw-input font-mono tabular-nums"
+                    className="field tabular-nums w-full"
                   />
                 </div>
                 <div className="flex flex-col gap-1">
-                  <label className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                  <label
+                    htmlFor="resize-height"
+                    className="text-[12px]"
+                    style={{ color: "var(--ink-muted)" }}
+                  >
                     {t.height} (px)
                   </label>
                   <input
+                    id="resize-height"
                     type="number"
                     min={16}
                     placeholder="Auto"
@@ -267,41 +320,50 @@ export function InspectorPanel({
                         height: e.target.value ? Number(e.target.value) : null,
                       })
                     }
-                    className="adw-input font-mono tabular-nums"
+                    className="field tabular-nums w-full"
                   />
                 </div>
               </div>
 
-              <div className="p-3 flex items-center justify-between">
-                <span className="text-[12.5px]">{t.keepAspect}</span>
+              <div className="flex items-center justify-between">
+                <label htmlFor="keep-aspect" className="text-[13px] cursor-pointer">
+                  {t.keepAspect}
+                </label>
                 <Switch.Root
-                  className="adw-switch"
+                  id="keep-aspect"
+                  className="switch"
                   checked={options.resize.keepAspect}
                   onCheckedChange={(v) =>
                     update("resize", { ...options.resize, keepAspect: v })
                   }
                 >
-                  <Switch.Thumb className="adw-switch-thumb" />
+                  <Switch.Thumb className="switch-thumb" />
                 </Switch.Root>
               </div>
 
-              <div className="p-3 flex items-center justify-between">
-                <span className="text-[12.5px]">{t.noUpscale}</span>
+              <div className="flex items-center justify-between">
+                <label htmlFor="no-upscale" className="text-[13px] cursor-pointer">
+                  {t.noUpscale}
+                </label>
                 <Switch.Root
-                  className="adw-switch"
+                  id="no-upscale"
+                  className="switch"
                   checked={options.resize.noUpscale}
                   onCheckedChange={(v) =>
                     update("resize", { ...options.resize, noUpscale: v })
                   }
                 >
-                  <Switch.Thumb className="adw-switch-thumb" />
+                  <Switch.Thumb className="switch-thumb" />
                 </Switch.Root>
               </div>
 
-              <div className="p-3 flex items-center justify-between gap-2">
-                <span className="text-[12.5px]">{t.filter}</span>
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="resize-filter" className="text-[13px]">
+                  {t.filter}
+                </label>
                 <select
-                  className="adw-input"
+                  id="resize-filter"
+                  className="field w-32"
                   value={options.resize.filter}
                   onChange={(e) =>
                     update("resize", {
@@ -316,42 +378,45 @@ export function InspectorPanel({
                   <option value="nearest">Nearest</option>
                 </select>
               </div>
-            </section>
+            </div>
 
-            <section className="adw-card divide-y" style={{ borderColor: "var(--border-hairline)" }}>
-              <div className="p-3 flex items-center justify-between">
-                <span className="text-[13px] font-medium">{t.enableCrop}</span>
+            <div
+              className="border-t pt-4 flex flex-col gap-3"
+              style={{ borderColor: "var(--divider-subtle)" }}
+            >
+              <div className="flex items-center justify-between">
+                <label htmlFor="enable-crop" className="text-[13px] font-medium cursor-pointer">
+                  {t.enableCrop}
+                </label>
                 <Switch.Root
-                  className="adw-switch"
+                  id="enable-crop"
+                  className="switch"
                   checked={options.crop.enabled}
-                  onCheckedChange={(v) => update("crop", { ...options.crop, enabled: v })}
+                  onCheckedChange={(v) =>
+                    update("crop", { ...options.crop, enabled: v })
+                  }
                 >
-                  <Switch.Thumb className="adw-switch-thumb" />
+                  <Switch.Thumb className="switch-thumb" />
                 </Switch.Root>
               </div>
 
-              <div className="p-3 flex flex-col gap-2">
-                <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-                  {t.aspect}
-                </span>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {ASPECTS.map((a) => (
-                    <button
-                      key={a.label}
-                      type="button"
-                      onClick={() => applyAspect(a.ratio)}
-                      className="adw-btn h-[28px] text-[12px] font-mono"
-                    >
-                      {a.label}
-                    </button>
-                  ))}
-                </div>
+              <div className="grid grid-cols-3 gap-2">
+                {ASPECTS.map((a) => (
+                  <button
+                    key={a.label}
+                    type="button"
+                    onClick={() => applyAspect(a.ratio)}
+                    className="btn tabular-nums"
+                  >
+                    {a.label}
+                  </button>
+                ))}
               </div>
 
-              <div className="p-3 flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  className="adw-btn flex-1 text-[12px]"
+                  className="btn flex-1 tabular-nums"
                   onClick={() =>
                     update("transform", {
                       ...options.transform,
@@ -359,16 +424,13 @@ export function InspectorPanel({
                     })
                   }
                 >
-                  <RotateCw size={13} strokeWidth={1.6} />
-                  <span className="font-mono">{options.transform.rotateDeg}°</span>
+                  <ArrowClockwise size={16} />
+                  <span>{options.transform.rotateDeg}°</span>
                 </button>
                 <button
                   type="button"
-                  className="adw-btn text-[12px]"
-                  style={{
-                    backgroundColor: options.transform.flipH ? "var(--accent-soft)" : undefined,
-                    color: options.transform.flipH ? "var(--accent)" : undefined,
-                  }}
+                  aria-pressed={options.transform.flipH}
+                  className={`btn ${options.transform.flipH ? "btn-preset-active" : ""}`}
                   onClick={() =>
                     update("transform", {
                       ...options.transform,
@@ -380,11 +442,8 @@ export function InspectorPanel({
                 </button>
                 <button
                   type="button"
-                  className="adw-btn text-[12px]"
-                  style={{
-                    backgroundColor: options.transform.flipV ? "var(--accent-soft)" : undefined,
-                    color: options.transform.flipV ? "var(--accent)" : undefined,
-                  }}
+                  aria-pressed={options.transform.flipV}
+                  className={`btn ${options.transform.flipV ? "btn-preset-active" : ""}`}
                   onClick={() =>
                     update("transform", {
                       ...options.transform,
@@ -395,103 +454,138 @@ export function InspectorPanel({
                   {t.flipV}
                 </button>
               </div>
-            </section>
+            </div>
           </>
         )}
 
-        {/* TRIM & AUDIO */}
         {options.mode === "trim_audio" && (
-          <section className="adw-card divide-y" style={{ borderColor: "var(--border-hairline)" }}>
-            <div className="p-3 flex items-center justify-between">
-              <span className="text-[13px] font-medium">{t.enableTrim}</span>
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center justify-between">
+              <label htmlFor="enable-trim" className="text-[13px] font-medium cursor-pointer">
+                {t.enableTrim}
+              </label>
               <Switch.Root
-                className="adw-switch"
+                id="enable-trim"
+                className="switch"
                 checked={options.trim.enabled}
-                onCheckedChange={(v) => update("trim", { ...options.trim, enabled: v })}
+                onCheckedChange={(v) =>
+                  update("trim", { ...options.trim, enabled: v })
+                }
               >
-                <Switch.Thumb className="adw-switch-thumb" />
+                <Switch.Thumb className="switch-thumb" />
               </Switch.Root>
             </div>
 
-            <div className="p-3 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="text-[13px] font-medium">{t.losslessCopy}</div>
-                <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                  {t.losslessCopyDesc}
-                </div>
-              </div>
+            <div className="flex items-center justify-between">
+              <label htmlFor="lossless-copy" className="text-[13px] cursor-pointer">
+                {t.losslessCopy}
+              </label>
               <Switch.Root
-                className="adw-switch"
+                id="lossless-copy"
+                className="switch"
                 checked={options.trim.losslessCopy}
-                onCheckedChange={(v) => update("trim", { ...options.trim, losslessCopy: v })}
-              >
-                <Switch.Thumb className="adw-switch-thumb" />
-              </Switch.Root>
-            </div>
-
-            <div className="p-3 flex items-center justify-between">
-              <span className="text-[12.5px]">{t.extractAudio}</span>
-              <Switch.Root
-                className="adw-switch"
-                checked={options.extractAudio}
                 onCheckedChange={(v) =>
-                  onChange({ ...options, extractAudio: v, muteVideo: v ? false : options.muteVideo })
+                  update("trim", { ...options.trim, losslessCopy: v })
                 }
               >
-                <Switch.Thumb className="adw-switch-thumb" />
+                <Switch.Thumb className="switch-thumb" />
               </Switch.Root>
             </div>
 
-            <div className="p-3 flex items-center justify-between">
-              <span className="text-[12.5px]">{t.muteVideo}</span>
-              <Switch.Root
-                className="adw-switch"
-                checked={options.muteVideo}
-                onCheckedChange={(v) =>
-                  onChange({ ...options, muteVideo: v, extractAudio: v ? false : options.extractAudio })
-                }
-              >
-                <Switch.Thumb className="adw-switch-thumb" />
-              </Switch.Root>
-            </div>
+            <div
+              className="border-t pt-3 flex flex-col gap-3"
+              style={{ borderColor: "var(--divider-subtle)" }}
+            >
+              <div className="flex items-center justify-between">
+                <label htmlFor="extract-audio" className="text-[13px] cursor-pointer">
+                  {t.extractAudio}
+                </label>
+                <Switch.Root
+                  id="extract-audio"
+                  className="switch"
+                  checked={options.extractAudio}
+                  onCheckedChange={(v) =>
+                    onChange({
+                      ...options,
+                      extractAudio: v,
+                      muteVideo: v ? false : options.muteVideo,
+                    })
+                  }
+                >
+                  <Switch.Thumb className="switch-thumb" />
+                </Switch.Root>
+              </div>
 
-            <div className="p-3 flex items-center justify-between">
-              <span className="text-[12.5px]">{t.loudnorm}</span>
-              <Switch.Root
-                className="adw-switch"
-                checked={options.loudnorm}
-                onCheckedChange={(v) => update("loudnorm", v)}
-              >
-                <Switch.Thumb className="adw-switch-thumb" />
-              </Switch.Root>
-            </div>
+              <div className="flex items-center justify-between">
+                <label htmlFor="mute-video" className="text-[13px] cursor-pointer">
+                  {t.muteVideo}
+                </label>
+                <Switch.Root
+                  id="mute-video"
+                  className="switch"
+                  checked={options.muteVideo}
+                  onCheckedChange={(v) =>
+                    onChange({
+                      ...options,
+                      muteVideo: v,
+                      extractAudio: v ? false : options.extractAudio,
+                    })
+                  }
+                >
+                  <Switch.Thumb className="switch-thumb" />
+                </Switch.Root>
+              </div>
 
-            <div className="p-3 flex items-center justify-between gap-2">
-              <span className="text-[12.5px]">{t.audioBitrate}</span>
-              <select
-                className="adw-input font-mono"
-                value={options.audioBitrateKbps}
-                onChange={(e) => update("audioBitrateKbps", Number(e.target.value))}
-              >
-                {[64, 96, 128, 160, 192, 256, 320].map((br) => (
-                  <option key={br} value={br}>
-                    {br} kbps
-                  </option>
-                ))}
-              </select>
+              <div className="flex items-center justify-between">
+                <label htmlFor="loudnorm" className="text-[13px] cursor-pointer">
+                  {t.loudnorm}
+                </label>
+                <Switch.Root
+                  id="loudnorm"
+                  className="switch"
+                  checked={options.loudnorm}
+                  onCheckedChange={(v) => update("loudnorm", v)}
+                >
+                  <Switch.Thumb className="switch-thumb" />
+                </Switch.Root>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="audio-bitrate" className="text-[13px]">
+                  {t.audioBitrate}
+                </label>
+                <select
+                  id="audio-bitrate"
+                  className="field tabular-nums w-28"
+                  value={options.audioBitrateKbps}
+                  onChange={(e) =>
+                    update("audioBitrateKbps", Number(e.target.value))
+                  }
+                >
+                  {[64, 96, 128, 160, 192, 256, 320].map((br) => (
+                    <option key={br} value={br}>
+                      {br} kbps
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
-          </section>
+          </div>
         )}
 
-        {/* CONVERT */}
         {options.mode === "convert" && (
-          <section className="adw-card divide-y" style={{ borderColor: "var(--border-hairline)" }}>
-            <div className="p-3 flex items-center justify-between gap-2">
-              <span className="text-[12.5px] font-medium">{t.imageFormat}</span>
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="img-format" className="text-[13px]">
+                {t.imageFormat}
+              </label>
               <select
-                className="adw-input font-mono"
+                id="img-format"
+                className="field w-36"
                 value={options.imageFormat}
-                onChange={(e) => update("imageFormat", e.target.value as ImageFormat)}
+                onChange={(e) =>
+                  update("imageFormat", e.target.value as ImageFormat)
+                }
               >
                 <option value="original">Original</option>
                 <option value="webp">WebP</option>
@@ -504,12 +598,17 @@ export function InspectorPanel({
               </select>
             </div>
 
-            <div className="p-3 flex items-center justify-between gap-2">
-              <span className="text-[12.5px] font-medium">{t.videoFormat}</span>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="vid-format" className="text-[13px]">
+                {t.videoFormat}
+              </label>
               <select
-                className="adw-input font-mono"
+                id="vid-format"
+                className="field w-36"
                 value={options.videoFormat}
-                onChange={(e) => update("videoFormat", e.target.value as VideoFormat)}
+                onChange={(e) =>
+                  update("videoFormat", e.target.value as VideoFormat)
+                }
               >
                 <option value="original">Original</option>
                 <option value="mp4">MP4</option>
@@ -521,12 +620,17 @@ export function InspectorPanel({
               </select>
             </div>
 
-            <div className="p-3 flex items-center justify-between gap-2">
-              <span className="text-[12.5px] font-medium">{t.videoCodec}</span>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="vid-codec" className="text-[13px]">
+                {t.videoCodec}
+              </label>
               <select
-                className="adw-input font-mono"
+                id="vid-codec"
+                className="field w-36"
                 value={options.videoCodec}
-                onChange={(e) => update("videoCodec", e.target.value as VideoCodec)}
+                onChange={(e) =>
+                  update("videoCodec", e.target.value as VideoCodec)
+                }
               >
                 <option value="h264">H.264</option>
                 <option value="h265">H.265 / HEVC</option>
@@ -535,12 +639,17 @@ export function InspectorPanel({
               </select>
             </div>
 
-            <div className="p-3 flex items-center justify-between gap-2">
-              <span className="text-[12.5px] font-medium">{t.audioFormat}</span>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="aud-format" className="text-[13px]">
+                {t.audioFormat}
+              </label>
               <select
-                className="adw-input font-mono"
+                id="aud-format"
+                className="field w-36"
                 value={options.audioFormat}
-                onChange={(e) => update("audioFormat", e.target.value as AudioFormat)}
+                onChange={(e) =>
+                  update("audioFormat", e.target.value as AudioFormat)
+                }
               >
                 <option value="original">Original</option>
                 <option value="opus">Opus</option>
@@ -552,108 +661,133 @@ export function InspectorPanel({
               </select>
             </div>
 
-            {(options.videoFormat === "gif" || options.videoFormat === "animated_webp") && (
-              <div className="p-3 grid grid-cols-2 gap-2">
+            {(options.videoFormat === "gif" ||
+              options.videoFormat === "animated_webp") && (
+              <div className="grid grid-cols-2 gap-2 pt-2">
                 <div className="flex flex-col gap-1">
-                  <label className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                  <label
+                    htmlFor="gif-fps"
+                    className="text-[12px]"
+                    style={{ color: "var(--ink-muted)" }}
+                  >
                     GIF FPS
                   </label>
                   <input
+                    id="gif-fps"
                     type="number"
                     min={5}
                     max={30}
                     value={options.gifFps}
                     onChange={(e) => update("gifFps", Number(e.target.value))}
-                    className="adw-input font-mono tabular-nums"
+                    className="field tabular-nums w-full"
                   />
                 </div>
                 <div className="flex flex-col gap-1">
-                  <label className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                  <label
+                    htmlFor="gif-width"
+                    className="text-[12px]"
+                    style={{ color: "var(--ink-muted)" }}
+                  >
                     {t.width} (px)
                   </label>
                   <input
+                    id="gif-width"
                     type="number"
                     min={120}
                     max={1920}
                     value={options.gifWidth}
                     onChange={(e) => update("gifWidth", Number(e.target.value))}
-                    className="adw-input font-mono tabular-nums"
+                    className="field tabular-nums w-full"
                   />
                 </div>
               </div>
             )}
-          </section>
+          </div>
         )}
 
-        {/* Output Destination (Always Visible) */}
-        <section className="flex flex-col gap-1.5 mt-1">
-          <span className="text-[12px] font-medium px-1" style={{ color: "var(--text-secondary)" }}>
-            {t.output}
-          </span>
-          <div className="adw-card divide-y" style={{ borderColor: "var(--border-hairline)" }}>
-            <div className="p-2.5">
-              <select
-                className="adw-input w-full"
-                value={options.outputPolicy}
-                onChange={(e) => update("outputPolicy", e.target.value as OutputPolicy)}
+        {/* Output Policy (always visible, separated by hairline, no redundant label) */}
+        <div
+          className="border-t pt-4 mt-auto flex flex-col gap-2"
+          style={{ borderColor: "var(--divider-subtle)" }}
+        >
+          <select
+            aria-label="Output policy"
+            className="field w-full"
+            value={options.outputPolicy}
+            onChange={(e) =>
+              update("outputPolicy", e.target.value as OutputPolicy)
+            }
+          >
+            <option value="same_dir_suffix">{t.policySameSuffix}</option>
+            <option value="custom_dir">{t.policyCustomDir}</option>
+            <option value="overwrite">{t.policyOverwrite}</option>
+          </select>
+
+          {options.outputPolicy === "same_dir_suffix" && (
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="output-suffix"
+                className="text-[12px]"
+                style={{ color: "var(--ink-muted)" }}
               >
-                <option value="same_dir_suffix">{t.policySameSuffix}</option>
-                <option value="custom_dir">{t.policyCustomDir}</option>
-                <option value="overwrite">{t.policyOverwrite}</option>
-              </select>
+                {t.suffix}
+              </label>
+              <input
+                id="output-suffix"
+                type="text"
+                value={options.suffix}
+                onChange={(e) => update("suffix", e.target.value)}
+                className="field w-28"
+                spellCheck={false}
+              />
             </div>
+          )}
 
-            {options.outputPolicy === "same_dir_suffix" && (
-              <div className="p-2.5 flex items-center justify-between gap-2">
-                <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-                  {t.suffix}
-                </span>
-                <input
-                  type="text"
-                  value={options.suffix}
-                  onChange={(e) => update("suffix", e.target.value)}
-                  className="adw-input font-mono w-[120px]"
-                />
-              </div>
-            )}
-
-            {options.outputPolicy === "custom_dir" && (
-              <div className="p-2.5 flex items-center gap-2">
-                <input
-                  type="text"
-                  readOnly
-                  value={options.outputDir || ""}
-                  placeholder="Select folder..."
-                  className="adw-input flex-1 min-w-0 font-mono text-[11.5px]"
-                />
-                <button type="button" className="adw-btn h-[30px] px-2.5" onClick={onPickOutputDir}>
-                  <FolderOpen size={14} strokeWidth={1.5} />
-                </button>
-              </div>
-            )}
-          </div>
-        </section>
+          {options.outputPolicy === "custom_dir" && (
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                readOnly
+                value={options.outputDir || ""}
+                placeholder={`${t.chooseFolder}…`}
+                className="field flex-1 min-w-0"
+              />
+              <button
+                type="button"
+                className="btn btn-icon"
+                onClick={onPickOutputDir}
+                aria-label={t.chooseFolder}
+                title={t.chooseFolder}
+              >
+                <FolderOpen size={16} />
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Sticky Primary Action */}
-      <div className="p-3 border-t" style={{ borderColor: "var(--border-hairline)" }}>
+      <div
+        className="p-4 border-t shrink-0"
+        style={{ borderColor: "var(--divider-subtle)" }}
+      >
         {isProcessing ? (
           <button
             type="button"
-            className="adw-btn adw-btn-danger w-full h-[38px]"
+            className="btn btn-danger w-full h-9"
             onClick={onCancelBatch}
           >
-            <Square size={14} strokeWidth={2} />
+            <Stop size={16} weight="fill" />
             <span>{t.cancel}</span>
           </button>
         ) : (
           <button
             type="button"
-            className="adw-btn adw-btn-primary w-full h-[38px]"
+            className="btn btn-primary w-full h-9 tabular-nums"
             onClick={onStartBatch}
             disabled={queueCount === 0}
           >
-            <Play size={14} strokeWidth={2} />
+            <Play size={16} weight="fill" />
             <span>
               {t.processFiles} {queueCount}{" "}
               {queueCount === 1 ? t.fileSingular : t.filesPlural}

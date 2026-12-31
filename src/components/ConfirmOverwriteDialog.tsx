@@ -19,30 +19,36 @@ export function ConfirmOverwriteDialog({
       <AlertDialog.Portal>
         <AlertDialog.Overlay
           className="fixed inset-0 z-50"
-          style={{ backgroundColor: "rgba(0,0,0,0.45)" }}
+          style={{ backgroundColor: "var(--overlay-scrim)" }}
         />
         <AlertDialog.Content
-          className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[380px] p-5 rounded-[14px] border z-50"
+          className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100%-32px)] max-w-[384px] p-6 rounded-[12px] border z-50"
           style={{
-            backgroundColor: "var(--surface-card)",
-            borderColor: "var(--border-strong)",
+            backgroundColor: "var(--popover-bg)",
+            borderColor: "var(--divider-subtle)",
             boxShadow: "var(--shadow-popover)",
           }}
         >
-          <AlertDialog.Title className="text-[15px] font-semibold mb-1.5" style={{ color: "var(--text-primary)" }}>
+          <AlertDialog.Title
+            className="text-[16px] font-medium mb-2"
+            style={{ color: "var(--ink-primary)" }}
+          >
             {t.overwriteTitle}
           </AlertDialog.Title>
-          <AlertDialog.Description className="text-[13px] mb-5" style={{ color: "var(--text-secondary)" }}>
+          <AlertDialog.Description
+            className="text-[13px] mb-6"
+            style={{ color: "var(--ink-secondary)" }}
+          >
             {t.overwriteDesc}
           </AlertDialog.Description>
           <div className="flex justify-end gap-2">
             <AlertDialog.Cancel asChild>
-              <button type="button" className="adw-btn">
+              <button type="button" className="btn">
                 {t.keepSafe}
               </button>
             </AlertDialog.Cancel>
             <AlertDialog.Action asChild>
-              <button type="button" className="adw-btn adw-btn-danger" onClick={onConfirm}>
+              <button type="button" className="btn btn-danger" onClick={onConfirm}>
                 {t.overwriteConfirm}
               </button>
             </AlertDialog.Action>

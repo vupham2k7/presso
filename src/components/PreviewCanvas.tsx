@@ -1,47 +1,78 @@
-import { convertFileSrc } from "@tauri-apps/api/core";
-import { Clipboard, Film, Loader2, Music, Upload } from "lucide-react";
+import {
+  ArrowClockwise,
+  ArrowSquareOut,
+  Check,
+  ClipboardText,
+  Copy,
+  Crop,
+  DotsThree,
+  FilmStrip,
+  FolderOpen,
+  MusicNote,
+  UploadSimple,
+} from "@phosphor-icons/react";
+import * as Popover from "@radix-ui/react-popover";
 import { useEffect, useRef, useState } from "react";
 import type { I18nStrings } from "../i18n";
 import {
   formatBytes,
   formatDuration,
   type CropRect,
+  type JobResult,
   type MediaInfo,
   type PreviewResult,
   type ToolMode,
   type TrimConfig,
 } from "../types";
+import { resolveMediaSrc } from "../utils/tauri";
 
 interface PreviewCanvasProps {
   item: MediaInfo | null;
+  result: JobResult | null;
   mode: ToolMode;
   preview: PreviewResult | null;
   isPreviewLoading: boolean;
   crop: CropRect;
   trim: TrimConfig;
   isDragging: boolean;
+  className?: string;
   t: I18nStrings;
   onAddFiles: () => void;
   onPasteClipboard: () => void;
   onCropChange: (crop: CropRect) => void;
   onTrimChange: (trim: TrimConfig) => void;
+  onRevealFile: (path: string, isOutput: boolean) => void;
+  onOpenFile: (path: string) => void;
+  onCopyPath: (path: string) => void;
+  onQuickRotate: () => void;
+  onToggleCrop: () => void;
 }
 
 export function PreviewCanvas({
   item,
+  result,
   mode,
   preview,
   isPreviewLoading,
   crop,
   trim,
   isDragging,
+  className = "",
   t,
   onAddFiles,
   onPasteClipboard,
   onCropChange,
   onTrimChange,
+  onRevealFile,
+  onOpenFile,
+  onCopyPath,
+  onQuickRotate,
+  onToggleCrop,
 }: PreviewCanvasProps) {
   const [splitPct, setSplitPct] = useState(50);
+  const [copiedPath, setCopiedPath] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+
   const splitBoxRef = useRef<HTMLDivElement>(null);
   const draggingSplit = useRef(false);
 
@@ -52,6 +83,10 @@ export function PreviewCanvas({
     startY: number;
     orig: CropRect;
   } | null>(null);
+
+  useEffect(() => {
+    setCopiedPath(false);
+  }, [item?.id]);
 
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
@@ -107,120 +142,272 @@ export function PreviewCanvas({
   if (!item) {
     return (
       <main
-        className="flex-1 flex flex-col items-center justify-center p-8 relative"
-        style={{ backgroundColor: "var(--surface-canvas)" }}
+        className={`flex-1 flex flex-col items-center justify-center p-6 sm:p-8 relative min-w-0 min-h-0 ${className}`}
+        style={{ backgroundColor: "var(--canvas-bg)" }}
       >
         <div
-          className="flex flex-col items-center text-center max-w-[400px] p-8 rounded-[16px] border border-dashed"
+          className="flex flex-col items-center text-center w-full max-w-[384px] p-8 rounded-[12px] border border-dashed"
           style={{
-            backgroundColor: isDragging ? "var(--accent-soft)" : "var(--surface-card)",
-            borderColor: isDragging ? "var(--accent)" : "var(--border-strong)",
-            transition: "background-color 140ms var(--ease-ui), border-color 140ms var(--ease-ui)",
+            backgroundColor: isDragging ? "var(--action-subtle-bg)" : "var(--control-bg)",
+            borderColor: isDragging ? "var(--action-primary)" : "var(--divider-strong)",
+            transition: "background-color 140ms var(--ease-out), border-color 140ms var(--ease-out)",
           }}
         >
-          <div
-            className="size-12 rounded-[12px] flex items-center justify-center mb-4 border"
-            style={{
-              backgroundColor: "var(--surface-raised)",
-              borderColor: "var(--border-hairline)",
-              color: "var(--text-secondary)",
-            }}
-          >
-            <Upload size={22} strokeWidth={1.5} />
+          <div className="mb-4" style={{ color: "var(--ink-secondary)" }}>
+            <UploadSimple size={24} />
           </div>
-          <h1 className="text-[18px] font-medium mb-1.5" style={{ color: "var(--text-primary)" }}>
+
+          <h1
+            className="text-[16px] font-medium mb-6"
+            style={{ color: "var(--ink-primary)" }}
+          >
             {t.dropTitle}
           </h1>
-          <p className="text-[13px] mb-5" style={{ color: "var(--text-secondary)" }}>
-            {t.dropSubtitle}
-          </p>
-          <div className="flex items-center gap-2">
-            <button type="button" className="adw-btn adw-btn-primary h-[36px] px-4" onClick={onAddFiles}>
+
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button type="button" className="btn btn-primary" onClick={onAddFiles}>
               {t.addFiles}
             </button>
-            <button type="button" className="adw-btn h-[36px] px-3" onClick={onPasteClipboard}>
-              <Clipboard size={14} strokeWidth={1.5} />
-              <span>{t.pasteHint}</span>
+            <button type="button" className="btn" onClick={onPasteClipboard}>
+              <ClipboardText size={16} />
+              <span>{t.pasteAction}</span>
+              <kbd className="keycap">Ctrl+V</kbd>
             </button>
-          </div>
-          <div className="flex items-center gap-2 mt-5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-            <kbd className="adw-keycap">Ctrl+V</kbd>
-            <span>{t.pasteHint}</span>
           </div>
         </div>
       </main>
     );
   }
 
-  const fileUrl = convertFileSrc(item.path);
+  const fileUrl = resolveMediaSrc(item.path);
+  const hasOutput = result?.status === "done";
+  const primaryRevealPath = hasOutput ? result.outputPath : item.path;
+
+  const handleCopy = () => {
+    onCopyPath(primaryRevealPath);
+    setCopiedPath(true);
+    window.setTimeout(() => setCopiedPath(false), 1800);
+  };
 
   return (
     <main
-      className="flex-1 flex flex-col min-w-0 relative overflow-hidden"
-      style={{ backgroundColor: "var(--surface-canvas)" }}
+      className={`flex-1 flex flex-col min-w-0 min-h-0 relative overflow-hidden ${className}`}
+      style={{ backgroundColor: "var(--canvas-bg)" }}
     >
-      {/* Top Info Strip */}
+      {/* Top Media Info & Quick File Actions Bar */}
       <div
-        className="h-[40px] shrink-0 px-4 flex items-center justify-between border-b text-[12px]"
-        style={{ backgroundColor: "var(--surface-window)", borderColor: "var(--border-hairline)" }}
+        className="h-12 shrink-0 px-3 sm:px-4 flex items-center justify-between gap-3 border-b"
+        style={{
+          backgroundColor: "var(--stage-bar-bg)",
+          borderColor: "var(--divider-subtle)",
+        }}
       >
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="font-medium truncate" style={{ color: "var(--text-primary)" }}>
+        {/* Left: Filename and numeric specs */}
+        <div className="flex items-center gap-3 min-w-0">
+          <span
+            className="text-[13px] font-medium truncate"
+            style={{ color: "var(--ink-primary)" }}
+            title={item.fileName}
+          >
             {item.fileName}
           </span>
-          <span className="font-mono tabular-nums" style={{ color: "var(--text-muted)" }}>
-            {item.width && item.height ? `${item.width}×${item.height}` : ""}
+          <span
+            className="hidden sm:inline text-[12px] tabular-nums shrink-0"
+            style={{ color: "var(--ink-muted)" }}
+          >
+            {item.width && item.height ? `${item.width}x${item.height}` : ""}
             {item.durationSecs ? ` ${formatDuration(item.durationSecs)}` : ""}
           </span>
         </div>
 
-        {/* Live Byte-Delta Meter for Image Preview */}
-        {item.kind === "image" && (
-          <div className="flex items-center gap-2 font-mono tabular-nums text-[12px]">
-            {isPreviewLoading ? (
-              <span className="flex items-center gap-1.5" style={{ color: "var(--text-muted)" }}>
-                <Loader2 size={13} className="animate-spin" />
-                {t.generatingPreview}
-              </span>
-            ) : preview ? (
-              <>
-                <span style={{ color: "var(--text-muted)" }}>{formatBytes(preview.beforeBytes)}</span>
-                <span style={{ color: "var(--text-muted)" }}>→</span>
-                <span style={{ color: "var(--text-primary)" }}>{formatBytes(preview.afterBytes)}</span>
-                <span
-                  className="px-1.5 py-0.5 rounded-[5px] text-[11px] font-medium"
-                  style={{
-                    backgroundColor:
-                      preview.savedPercent >= 0 ? "var(--semantic-saved-soft)" : "var(--semantic-warn-soft)",
-                    color: preview.savedPercent >= 0 ? "var(--semantic-saved)" : "var(--semantic-warn)",
+        {/* Right: Byte-delta readout (fixed slot, zero CLS) + Quick Actions */}
+        <div className="flex items-center gap-2 shrink-0">
+          {item.kind === "image" && (
+            <div
+              className="hidden md:flex items-center justify-end gap-2 tabular-nums text-[12px] min-w-[168px] pr-2 border-r"
+              style={{ borderColor: "var(--divider-subtle)" }}
+            >
+              {isPreviewLoading ? (
+                <span style={{ color: "var(--ink-muted)" }}>{t.generatingPreview}</span>
+              ) : preview ? (
+                <>
+                  <span style={{ color: "var(--ink-muted)" }}>
+                    {formatBytes(preview.beforeBytes)}
+                  </span>
+                  <span style={{ color: "var(--ink-primary)" }}>
+                    {formatBytes(preview.afterBytes)}
+                  </span>
+                  <span
+                    className="px-2 py-1 rounded-[4px] leading-none font-medium"
+                    style={{
+                      backgroundColor:
+                        preview.savedPercent >= 0
+                          ? "var(--state-saved-bg)"
+                          : "var(--state-warning-bg)",
+                      color:
+                        preview.savedPercent >= 0
+                          ? "var(--state-saved)"
+                          : "var(--state-warning)",
+                    }}
+                  >
+                    {preview.savedPercent >= 0
+                      ? `-${preview.savedPercent.toFixed(1)}%`
+                      : `+${Math.abs(preview.savedPercent).toFixed(1)}%`}
+                  </span>
+                </>
+              ) : (
+                <span style={{ color: "var(--ink-muted)" }}>
+                  {formatBytes(item.sizeBytes)}
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Quick Action 1: Show in File Explorer */}
+          <button
+            type="button"
+            className="btn"
+            onClick={() => onRevealFile(primaryRevealPath, hasOutput)}
+            aria-label={hasOutput ? t.revealOutput : t.revealInExplorer}
+            title={hasOutput ? t.revealOutput : t.revealInExplorer}
+          >
+            <FolderOpen size={16} />
+            <span className="hidden xl:inline">
+              {hasOutput ? t.revealOutput : t.revealInExplorer}
+            </span>
+          </button>
+
+          {/* Quick Action 2: Open in Default App for quick editing */}
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon"
+            onClick={() => onOpenFile(primaryRevealPath)}
+            aria-label={t.openDefaultApp}
+            title={t.openDefaultApp}
+          >
+            <ArrowSquareOut size={16} />
+          </button>
+
+          {/* Quick Action 3: Overflow menu with extra quick options */}
+          <Popover.Root open={menuOpen} onOpenChange={setMenuOpen}>
+            <Popover.Trigger asChild>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon"
+                aria-label={t.fileActions}
+                title={t.fileActions}
+              >
+                <DotsThree size={16} weight="bold" />
+              </button>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content
+                align="end"
+                sideOffset={8}
+                className="popover-surface min-w-[232px] w-max max-w-[280px] p-1 z-50"
+              >
+                <button
+                  type="button"
+                  className="menu-item"
+                  onClick={() => {
+                    onRevealFile(item.path, false);
+                    setMenuOpen(false);
                   }}
                 >
-                  {preview.savedPercent >= 0
-                    ? `−${preview.savedPercent.toFixed(1)}%`
-                    : `+${Math.abs(preview.savedPercent).toFixed(1)}%`}
-                </span>
-              </>
-            ) : null}
-          </div>
-        )}
+                  <FolderOpen size={16} />
+                  <span className="truncate">{t.revealSource}</span>
+                </button>
+
+                {hasOutput && (
+                  <button
+                    type="button"
+                    className="menu-item"
+                    onClick={() => {
+                      onRevealFile(result.outputPath, true);
+                      setMenuOpen(false);
+                    }}
+                  >
+                    <FolderOpen size={16} />
+                    <span className="truncate">{t.revealOutput}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="menu-item"
+                  onClick={() => {
+                    onOpenFile(primaryRevealPath);
+                    setMenuOpen(false);
+                  }}
+                >
+                  <ArrowSquareOut size={16} />
+                  <span className="truncate">{t.openDefaultApp}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="menu-item"
+                  onClick={() => {
+                    handleCopy();
+                    setMenuOpen(false);
+                  }}
+                >
+                  {copiedPath ? <Check size={16} /> : <Copy size={16} />}
+                  <span className="truncate">
+                    {copiedPath ? t.pathCopied : t.copyPath}
+                  </span>
+                </button>
+
+                {item.kind === "image" && (
+                  <>
+                    <div
+                      className="my-1 border-t"
+                      style={{ borderColor: "var(--divider-subtle)" }}
+                    />
+                    <button
+                      type="button"
+                      className="menu-item"
+                      onClick={() => {
+                        onQuickRotate();
+                        setMenuOpen(false);
+                      }}
+                    >
+                      <ArrowClockwise size={16} />
+                      <span className="truncate">{t.rotateQuick}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="menu-item"
+                      onClick={() => {
+                        onToggleCrop();
+                        setMenuOpen(false);
+                      }}
+                    >
+                      <Crop size={16} />
+                      <span className="truncate">{t.cropQuick}</span>
+                    </button>
+                  </>
+                )}
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
+        </div>
       </div>
 
       {/* Main Stage */}
-      <div className="flex-1 flex items-center justify-center p-6 min-h-0 overflow-hidden">
+      <div className="flex-1 flex items-center justify-center p-4 sm:p-6 min-h-0 overflow-hidden">
         {item.kind === "image" && mode === "resize_crop" && crop.enabled ? (
-          /* Interactive Crop Overlay */
           <div
             ref={cropBoxRef}
-            className="relative max-w-full max-h-full adw-media-frame checker-bg select-none overflow-hidden"
+            className="relative max-w-full max-h-full media-frame checker-bg select-none overflow-hidden"
             style={{ lineHeight: 0 }}
           >
             <img
               src={fileUrl}
               alt={item.fileName}
-              className="max-w-full max-h-[calc(100vh-200px)] block pointer-events-none"
+              className="max-w-full max-h-[calc(100dvh-200px)] block pointer-events-none"
               draggable={false}
             />
-            {/* Dimmed Overlay outside Crop */}
             <div
               className="absolute inset-0 pointer-events-none"
               style={{
@@ -228,7 +415,6 @@ export function PreviewCanvas({
                 clipPath: `polygon(0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${crop.x * 100}% ${crop.y * 100}%, ${crop.x * 100}% ${(crop.y + crop.height) * 100}%, ${(crop.x + crop.width) * 100}% ${(crop.y + crop.height) * 100}%, ${(crop.x + crop.width) * 100}% ${crop.y * 100}%, ${crop.x * 100}% ${crop.y * 100}%)`,
               }}
             />
-            {/* Crop Frame */}
             <div
               className="absolute border border-white cursor-move"
               style={{
@@ -239,14 +425,18 @@ export function PreviewCanvas({
               }}
               onPointerDown={(e) => {
                 e.stopPropagation();
-                cropDrag.current = { type: "move", startX: e.clientX, startY: e.clientY, orig: { ...crop } };
+                cropDrag.current = {
+                  type: "move",
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  orig: { ...crop },
+                };
               }}
             >
-              {/* Rule-of-thirds grid */}
-              <div className="absolute inset-y-0 left-1/3 w-px bg-white/35 pointer-events-none" />
-              <div className="absolute inset-y-0 left-2/3 w-px bg-white/35 pointer-events-none" />
-              <div className="absolute inset-x-0 top-1/3 h-px bg-white/35 pointer-events-none" />
-              <div className="absolute inset-x-0 top-2/3 h-px bg-white/35 pointer-events-none" />
+              <div className="absolute inset-y-0 left-1/3 w-px bg-white/40 pointer-events-none" />
+              <div className="absolute inset-y-0 left-2/3 w-px bg-white/40 pointer-events-none" />
+              <div className="absolute inset-x-0 top-1/3 h-px bg-white/40 pointer-events-none" />
+              <div className="absolute inset-x-0 top-2/3 h-px bg-white/40 pointer-events-none" />
 
               {(["nw", "ne", "sw", "se"] as const).map((corner) => (
                 <div
@@ -257,21 +447,28 @@ export function PreviewCanvas({
                     bottom: corner.includes("s") ? -6 : undefined,
                     left: corner.includes("w") ? -6 : undefined,
                     right: corner.includes("e") ? -6 : undefined,
-                    cursor: corner === "nw" || corner === "se" ? "nwse-resize" : "nesw-resize",
+                    cursor:
+                      corner === "nw" || corner === "se"
+                        ? "nwse-resize"
+                        : "nesw-resize",
                   }}
                   onPointerDown={(e) => {
                     e.stopPropagation();
-                    cropDrag.current = { type: corner, startX: e.clientX, startY: e.clientY, orig: { ...crop } };
+                    cropDrag.current = {
+                      type: corner,
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      orig: { ...crop },
+                    };
                   }}
                 />
               ))}
             </div>
           </div>
         ) : item.kind === "image" ? (
-          /* Before / After Split-Curtain Inspector */
           <div
             ref={splitBoxRef}
-            className="relative max-w-full max-h-full adw-media-frame checker-bg select-none overflow-hidden cursor-ew-resize"
+            className="relative max-w-full max-h-full media-frame checker-bg select-none overflow-hidden cursor-ew-resize"
             onPointerDown={(e) => {
               draggingSplit.current = true;
               const rect = e.currentTarget.getBoundingClientRect();
@@ -282,7 +479,7 @@ export function PreviewCanvas({
             <img
               src={preview?.afterDataUrl || fileUrl}
               alt={t.after}
-              className="max-w-full max-h-[calc(100vh-200px)] block pointer-events-none"
+              className="max-w-full max-h-[calc(100dvh-200px)] block pointer-events-none"
               draggable={false}
             />
             {preview?.afterDataUrl && (
@@ -298,58 +495,78 @@ export function PreviewCanvas({
                     draggable={false}
                   />
                 </div>
-                {/* Hairline divider */}
                 <div
                   className="absolute inset-y-0 w-px bg-white pointer-events-none"
-                  style={{ left: `${splitPct}%`, boxShadow: "0 0 0 1px rgba(0,0,0,0.35)" }}
+                  style={{
+                    left: `${splitPct}%`,
+                    boxShadow: "0 0 0 1px rgba(0,0,0,0.35)",
+                  }}
                 />
                 <div
-                  className="absolute top-3 left-3 px-2 py-0.5 rounded-[5px] text-[11px] font-medium pointer-events-none"
-                  style={{ backgroundColor: "rgba(0,0,0,0.62)", color: "#ffffff" }}
+                  className="absolute top-3 left-3 px-2 py-1 rounded-[4px] text-[12px] font-medium pointer-events-none leading-none"
+                  style={{ backgroundColor: "rgba(0,0,0,0.64)", color: "#ffffff" }}
                 >
                   {t.before}
                 </div>
                 <div
-                  className="absolute top-3 right-3 px-2 py-0.5 rounded-[5px] text-[11px] font-medium pointer-events-none"
-                  style={{ backgroundColor: "rgba(0,0,0,0.62)", color: "#ffffff" }}
+                  className="absolute top-3 right-3 px-2 py-1 rounded-[4px] text-[12px] font-medium pointer-events-none leading-none flex items-center gap-2"
+                  style={{ backgroundColor: "rgba(0,0,0,0.64)", color: "#ffffff" }}
                 >
-                  {t.after} · {preview.afterFormat}
+                  <span>{t.after}</span>
+                  <span>{preview.afterFormat}</span>
                 </div>
               </>
             )}
           </div>
         ) : item.kind === "video" ? (
-          /* Video Preview + Trim Timeline */
           <div className="w-full max-w-[820px] flex flex-col gap-4">
-            <div className="rounded-[10px] overflow-hidden border bg-black" style={{ borderColor: "var(--border-hairline)" }}>
+            <div
+              className="rounded-[8px] overflow-hidden border bg-black media-frame"
+              style={{ borderColor: "var(--divider-subtle)" }}
+            >
               <video
                 src={fileUrl}
                 controls
-                className="w-full max-h-[calc(100vh-300px)] block"
+                className="w-full max-h-[calc(100dvh-280px)] block"
               />
             </div>
 
             {item.durationSecs && item.durationSecs > 0 && (
-              <div className="adw-card p-3 flex flex-col gap-2">
+              <div
+                className="p-4 rounded-[12px] border flex flex-col gap-3"
+                style={{
+                  backgroundColor: "var(--control-bg)",
+                  borderColor: "var(--divider-subtle)",
+                }}
+              >
                 <div className="flex items-center justify-between text-[12px]">
-                  <span className="flex items-center gap-1.5 font-medium" style={{ color: "var(--text-primary)" }}>
-                    <Film size={14} strokeWidth={1.5} />
+                  <span
+                    className="flex items-center gap-2 font-medium"
+                    style={{ color: "var(--ink-primary)" }}
+                  >
+                    <FilmStrip size={16} />
                     {t.trim}
                   </span>
-                  <span className="font-mono tabular-nums" style={{ color: "var(--text-muted)" }}>
-                    {formatDuration(trim.startSecs)} → {formatDuration(trim.endSecs || item.durationSecs)}
+                  <span
+                    className="tabular-nums"
+                    style={{ color: "var(--ink-muted)" }}
+                  >
+                    {formatDuration(trim.startSecs)} –{" "}
+                    {formatDuration(trim.endSecs || item.durationSecs)}
                   </span>
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-4">
                   <input
                     type="range"
+                    aria-label="Trim start"
                     min={0}
                     max={item.durationSecs}
                     step={0.1}
                     value={trim.startSecs}
                     onChange={(e) => {
                       const val = parseFloat(e.target.value);
-                      const maxEnd = trim.endSecs > 0 ? trim.endSecs : item.durationSecs!;
+                      const maxEnd =
+                        trim.endSecs > 0 ? trim.endSecs : item.durationSecs!;
                       onTrimChange({
                         ...trim,
                         enabled: true,
@@ -357,10 +574,11 @@ export function PreviewCanvas({
                         endSecs: maxEnd,
                       });
                     }}
-                    className="adw-range flex-1"
+                    className="range flex-1"
                   />
                   <input
                     type="range"
+                    aria-label="Trim end"
                     min={0}
                     max={item.durationSecs}
                     step={0.1}
@@ -373,33 +591,39 @@ export function PreviewCanvas({
                         endSecs: Math.max(val, trim.startSecs + 0.5),
                       });
                     }}
-                    className="adw-range flex-1"
+                    className="range flex-1"
                   />
                 </div>
               </div>
             )}
           </div>
         ) : (
-          /* Audio Preview */
-          <div className="adw-card p-6 w-full max-w-[520px] flex flex-col items-center gap-4">
-            <div
-              className="size-14 rounded-[14px] flex items-center justify-center border"
-              style={{
-                backgroundColor: "var(--surface-raised)",
-                borderColor: "var(--border-hairline)",
-                color: "var(--text-secondary)",
-              }}
-            >
-              <Music size={26} strokeWidth={1.5} />
+          <div
+            className="p-6 w-full max-w-[480px] rounded-[12px] border flex flex-col items-center gap-4"
+            style={{
+              backgroundColor: "var(--control-bg)",
+              borderColor: "var(--divider-subtle)",
+            }}
+          >
+            <div style={{ color: "var(--ink-secondary)" }}>
+              <MusicNote size={24} />
             </div>
-            <div className="text-center">
-              <div className="text-[14px] font-medium" style={{ color: "var(--text-primary)" }}>
+            <div className="text-center flex flex-col gap-1">
+              <div
+                className="text-[13px] font-medium"
+                style={{ color: "var(--ink-primary)" }}
+              >
                 {item.fileName}
               </div>
-              <div className="text-[12px] font-mono tabular-nums mt-0.5" style={{ color: "var(--text-muted)" }}>
-                {formatBytes(item.sizeBytes)}
-                {item.durationSecs ? ` · ${formatDuration(item.durationSecs)}` : ""}
-                {item.codec ? ` · ${item.codec.toUpperCase()}` : ""}
+              <div
+                className="flex items-center justify-center gap-3 text-[12px] tabular-nums"
+                style={{ color: "var(--ink-muted)" }}
+              >
+                <span>{formatBytes(item.sizeBytes)}</span>
+                {item.durationSecs ? (
+                  <span>{formatDuration(item.durationSecs)}</span>
+                ) : null}
+                {item.codec ? <span>{item.codec.toUpperCase()}</span> : null}
               </div>
             </div>
             <audio src={fileUrl} controls className="w-full" />

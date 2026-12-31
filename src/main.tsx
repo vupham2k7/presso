@@ -1,7 +1,8 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import "./styles/adwaita.css";
 import { App } from "./App";
+import "./styles/tokens.css";
+import "./styles/workbench.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

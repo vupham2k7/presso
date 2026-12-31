@@ -19,8 +19,17 @@ import {
   type JobProgressEvent,
   type JobResult,
   type MediaInfo,
+  type MediaKind,
   type PreviewResult,
 } from "./types";
+import {
+  copyText,
+  isTauriRuntime,
+  openWithDefaultApp,
+  revealInExplorer,
+} from "./utils/tauri";
+
+type MobilePane = "queue" | "stage" | "inspector";
 
 const INITIAL_HW: HwCapabilities = {
   ffmpegAvailable: false,
@@ -31,7 +40,40 @@ const INITIAL_HW: HwCapabilities = {
   recommendedEncoder: "libx264",
 };
 
+function detectKind(file: File): MediaKind {
+  if (file.type.startsWith("image/")) return "image";
+  if (file.type.startsWith("video/")) return "video";
+  if (file.type.startsWith("audio/")) return "audio";
+  return "unknown";
+}
+
+function probeBrowserFile(file: File): Promise<MediaInfo> {
+  const url = URL.createObjectURL(file);
+  const ext = file.name.includes(".") ? file.name.split(".").pop() || "" : "";
+  const kind = detectKind(file);
+  const base: MediaInfo = {
+    id: crypto.randomUUID(),
+    path: url,
+    fileName: file.name,
+    ext,
+    kind,
+    sizeBytes: file.size,
+    hasAudio: kind === "audio" || kind === "video",
+  };
+  if (kind !== "image") return Promise.resolve(base);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      resolve({ ...base, width: img.naturalWidth, height: img.naturalHeight });
+    };
+    img.onerror = () => resolve(base);
+    img.src = url;
+  });
+}
+
 export function App() {
+  const tauriMode = isTauriRuntime();
+
   const [lang, setLang] = useState<Lang>(() => {
     const saved = localStorage.getItem("presso-lang");
     return saved === "vi" ? "vi" : "en";
@@ -44,6 +86,7 @@ export function App() {
 
   const [items, setItems] = useState<MediaInfo[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [mobilePane, setMobilePane] = useState<MobilePane>("stage");
   const [options, setOptions] = useState<JobOptions>(DEFAULT_OPTIONS);
   const [hw, setHw] = useState<HwCapabilities>(INITIAL_HW);
   const [isInstallingFfmpeg, setIsInstallingFfmpeg] = useState(false);
@@ -59,10 +102,13 @@ export function App() {
   const [overwriteOpen, setOverwriteOpen] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const toastTimer = useRef<number | null>(null);
+
   const t = getStrings(lang);
   const selectedItem = items.find((i) => i.id === selectedId) ?? items[0] ?? null;
+  const selectedResult = selectedItem ? resultMap[selectedItem.id] ?? null : null;
   const hasAvItems = items.some((i) => i.kind === "video" || i.kind === "audio");
-  const toastTimer = useRef<number | null>(null);
 
   const showToast = useCallback((msg: Omit<ToastMessage, "id">) => {
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
@@ -70,7 +116,6 @@ export function App() {
     toastTimer.current = window.setTimeout(() => setToast(null), 5000);
   }, []);
 
-  // Theme & Lang persistence
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
     localStorage.setItem("presso-theme", theme);
@@ -80,15 +125,15 @@ export function App() {
     localStorage.setItem("presso-lang", lang);
   }, [lang]);
 
-  // Detect FFmpeg + GPU hardware on mount
   useEffect(() => {
+    if (!tauriMode) return;
     invoke<HwCapabilities>("detect_capabilities")
       .then(setHw)
       .catch(() => {});
-  }, []);
+  }, [tauriMode]);
 
-  // Listen to job progress & completion events
   useEffect(() => {
+    if (!tauriMode) return;
     const unlistenProg = listen<JobProgressEvent>("job-progress", (e) => {
       setProgressMap((prev) => ({ ...prev, [e.payload.id]: e.payload }));
     });
@@ -99,10 +144,10 @@ export function App() {
       unlistenProg.then((f) => f());
       unlistenRes.then((f) => f());
     };
-  }, []);
+  }, [tauriMode]);
 
   const addPaths = useCallback(async (paths: string[]) => {
-    if (paths.length === 0) return;
+    if (!tauriMode || paths.length === 0) return;
     const probed = await invoke<MediaInfo[]>("probe_files", { paths });
     if (probed.length === 0) return;
     setItems((prev) => {
@@ -111,10 +156,11 @@ export function App() {
       return [...prev, ...fresh];
     });
     setSelectedId((curr) => curr ?? probed[0].id);
-  }, []);
+    setMobilePane("stage");
+  }, [tauriMode]);
 
-  // Native Tauri drag-and-drop
   useEffect(() => {
+    if (!tauriMode) return;
     const webview = getCurrentWebview();
     const unlisten = webview.onDragDropEvent((event) => {
       if (event.payload.type === "over" || event.payload.type === "enter") {
@@ -129,20 +175,24 @@ export function App() {
     return () => {
       unlisten.then((f) => f());
     };
-  }, [addPaths]);
+  }, [addPaths, tauriMode]);
 
   const handlePasteClipboard = useCallback(async () => {
+    if (!tauriMode) {
+      showToast({ text: t.desktopOnlyAction, kind: "info" });
+      return;
+    }
     try {
       const info = await invoke<MediaInfo>("paste_clipboard_image");
       setItems((prev) => [...prev, info]);
       setSelectedId(info.id);
+      setMobilePane("stage");
       showToast({ text: t.pastedToast, kind: "info" });
     } catch {
       showToast({ text: t.noClipboardImg, kind: "error" });
     }
-  }, [showToast, t.noClipboardImg, t.pastedToast]);
+  }, [showToast, t.desktopOnlyAction, t.noClipboardImg, t.pastedToast, tauriMode]);
 
-  // Ctrl+V global paste listener
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
@@ -156,9 +206,8 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handlePasteClipboard]);
 
-  // Debounced live image preview
   useEffect(() => {
-    if (!selectedItem || selectedItem.kind !== "image") {
+    if (!tauriMode || !selectedItem || selectedItem.kind !== "image") {
       setPreview(null);
       return;
     }
@@ -183,6 +232,7 @@ export function App() {
       window.clearTimeout(timer);
     };
   }, [
+    tauriMode,
     selectedItem?.id,
     selectedItem?.path,
     options.quality,
@@ -204,7 +254,25 @@ export function App() {
     options.transform.flipV,
   ]);
 
+  const handleBrowserFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
+    const probed = (await Promise.all(files.map(probeBrowserFile))).filter(
+      (p) => p.kind !== "unknown"
+    );
+    if (probed.length > 0) {
+      setItems((prev) => [...prev, ...probed]);
+      setSelectedId((curr) => curr ?? probed[0].id);
+      setMobilePane("stage");
+    }
+    e.target.value = "";
+  };
+
   const handleAddFiles = async () => {
+    if (!tauriMode) {
+      fileInputRef.current?.click();
+      return;
+    }
     const res = await open({
       multiple: true,
       filters: [
@@ -223,18 +291,62 @@ export function App() {
   };
 
   const handleAddFolder = async () => {
+    if (!tauriMode) {
+      showToast({ text: t.desktopOnlyAction, kind: "info" });
+      return;
+    }
     const res = await open({ directory: true, multiple: false });
     if (typeof res === "string") await addPaths([res]);
   };
 
   const handlePickOutputDir = async () => {
+    if (!tauriMode) {
+      showToast({ text: t.desktopOnlyAction, kind: "info" });
+      return;
+    }
     const res = await open({ directory: true, multiple: false });
     if (typeof res === "string") {
       setOptions((prev) => ({ ...prev, outputDir: res }));
     }
   };
 
+  const handleRevealFile = useCallback(
+    async (path: string) => {
+      try {
+        const ok = await revealInExplorer(path);
+        if (!ok) showToast({ text: t.desktopOnlyAction, kind: "info" });
+      } catch (e) {
+        showToast({ text: String(e), kind: "error" });
+      }
+    },
+    [showToast, t.desktopOnlyAction]
+  );
+
+  const handleOpenFile = useCallback(
+    async (path: string) => {
+      try {
+        const ok = await openWithDefaultApp(path);
+        if (!ok) showToast({ text: t.desktopOnlyAction, kind: "info" });
+      } catch (e) {
+        showToast({ text: String(e), kind: "error" });
+      }
+    },
+    [showToast, t.desktopOnlyAction]
+  );
+
+  const handleCopyPath = useCallback(
+    async (path: string) => {
+      const ok = await copyText(path);
+      if (ok) showToast({ text: t.pathCopied, kind: "success" });
+    },
+    [showToast, t.pathCopied]
+  );
+
   const handleInstallFfmpeg = async () => {
+    if (!tauriMode) {
+      showToast({ text: t.desktopOnlyAction, kind: "info" });
+      return;
+    }
     setIsInstallingFfmpeg(true);
     try {
       const caps = await invoke<HwCapabilities>("ensure_ffmpeg");
@@ -249,6 +361,10 @@ export function App() {
 
   const executeBatch = async () => {
     if (items.length === 0) return;
+    if (!tauriMode) {
+      showToast({ text: t.desktopOnlyAction, kind: "info" });
+      return;
+    }
     setIsProcessing(true);
     setProgressMap({});
     setResultMap({});
@@ -258,7 +374,7 @@ export function App() {
       const saved = done.reduce((acc, r) => acc + Math.max(0, r.savedBytes), 0);
       if (done.length > 0) {
         showToast({
-          text: `${t.doneToast} ${done.length}/${results.length} · ${formatBytes(saved)} ${t.saved}`,
+          text: `${t.doneToast} ${done.length}/${results.length} (${formatBytes(saved)} ${t.saved})`,
           kind: "success",
           revealPath: done[0].outputPath,
         });
@@ -282,11 +398,20 @@ export function App() {
   };
 
   const handleCancelBatch = () => {
-    invoke("cancel_batch");
+    if (tauriMode) invoke("cancel_batch");
   };
 
   return (
     <div className="flex flex-col h-full w-full overflow-hidden">
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept="image/*,video/*,audio/*"
+        className="hidden"
+        onChange={handleBrowserFileChange}
+      />
+
       <HeaderBar
         lang={lang}
         theme={theme}
@@ -319,6 +444,43 @@ export function App() {
         />
       )}
 
+      {/* Tablet & Phone Pane Switcher (< 1024px) */}
+      <div
+        className="flex lg:hidden items-center p-1 gap-1 border-b shrink-0"
+        style={{
+          backgroundColor: "var(--chrome-bg)",
+          borderColor: "var(--divider-subtle)",
+        }}
+      >
+        {(
+          [
+            { id: "queue", label: `${t.paneQueue} (${items.length})` },
+            { id: "stage", label: t.paneStage },
+            { id: "inspector", label: t.paneControls },
+          ] as const
+        ).map((pane) => {
+          const active = mobilePane === pane.id;
+          return (
+            <button
+              key={pane.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => setMobilePane(pane.id)}
+              className="flex-1 h-8 rounded-[6px] text-[13px] font-medium cursor-pointer tabular-nums"
+              style={{
+                backgroundColor: active ? "var(--control-bg)" : "transparent",
+                color: active ? "var(--ink-primary)" : "var(--ink-secondary)",
+                border: active ? "1px solid var(--divider-subtle)" : "1px solid transparent",
+                boxShadow: active ? "var(--shadow-control)" : "none",
+              }}
+            >
+              {pane.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Main Responsive Workbench */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
         <WorkbenchSidebar
           items={items}
@@ -326,27 +488,53 @@ export function App() {
           progressMap={progressMap}
           resultMap={resultMap}
           isProcessing={isProcessing}
+          className={mobilePane === "queue" ? "flex lg:flex" : "hidden lg:flex"}
           t={t}
-          onSelect={setSelectedId}
+          onSelect={(id) => {
+            setSelectedId(id);
+            setMobilePane("stage");
+          }}
           onRemove={(id) => {
             setItems((prev) => prev.filter((i) => i.id !== id));
             if (selectedId === id) setSelectedId(null);
           }}
+          onRevealFile={(path) => handleRevealFile(path)}
         />
 
         <PreviewCanvas
           item={selectedItem}
+          result={selectedResult}
           mode={options.mode}
           preview={preview}
           isPreviewLoading={isPreviewLoading}
           crop={options.crop}
           trim={options.trim}
           isDragging={isDragging}
+          className={mobilePane === "stage" ? "flex lg:flex" : "hidden lg:flex"}
           t={t}
           onAddFiles={handleAddFiles}
           onPasteClipboard={handlePasteClipboard}
           onCropChange={(crop) => setOptions((prev) => ({ ...prev, crop }))}
           onTrimChange={(trim) => setOptions((prev) => ({ ...prev, trim }))}
+          onRevealFile={(path) => handleRevealFile(path)}
+          onOpenFile={(path) => handleOpenFile(path)}
+          onCopyPath={(path) => handleCopyPath(path)}
+          onQuickRotate={() =>
+            setOptions((prev) => ({
+              ...prev,
+              transform: {
+                ...prev.transform,
+                rotateDeg: (prev.transform.rotateDeg + 90) % 360,
+              },
+            }))
+          }
+          onToggleCrop={() =>
+            setOptions((prev) => ({
+              ...prev,
+              mode: "resize_crop",
+              crop: { ...prev.crop, enabled: !prev.crop.enabled },
+            }))
+          }
         />
 
         <InspectorPanel
@@ -355,6 +543,7 @@ export function App() {
           queueCount={items.length}
           isProcessing={isProcessing}
           hw={hw}
+          className={mobilePane === "inspector" ? "flex lg:flex" : "hidden lg:flex"}
           t={t}
           onChange={setOptions}
           onPickOutputDir={handlePickOutputDir}
@@ -373,7 +562,12 @@ export function App() {
         }}
       />
 
-      <ToastOverlay toast={toast} t={t} onDismiss={() => setToast(null)} />
+      <ToastOverlay
+        toast={toast}
+        t={t}
+        onReveal={(path) => handleRevealFile(path)}
+        onDismiss={() => setToast(null)}
+      />
     </div>
   );
 }

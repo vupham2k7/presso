@@ -1,20 +1,33 @@
-import * as Popover from "@radix-ui/react-popover";
 import {
+  ArrowsClockwise,
+  ArrowsInSimple,
+  CopySimple,
   Cpu,
   Crop,
   FolderPlus,
+  Gear,
+  Lightning,
+  Minus,
   Moon,
   Plus,
-  RefreshCw,
   Scissors,
-  Settings,
-  Shrink,
+  Square,
   Sun,
-  Trash2,
-  Zap,
-} from "lucide-react";
+  Trash,
+  X,
+} from "@phosphor-icons/react";
+import * as Popover from "@radix-ui/react-popover";
+import { useEffect, useState, type MouseEvent } from "react";
 import type { I18nStrings, Lang } from "../i18n";
 import type { HwCapabilities, ToolMode } from "../types";
+import {
+  closeWindow,
+  getWindowMaximized,
+  minimizeWindow,
+  subscribeWindowMaximized,
+  toggleMaximizeWindow,
+} from "../utils/tauri";
+import { BrandMark } from "./BrandMark";
 
 interface HeaderBarProps {
   lang: Lang;
@@ -34,11 +47,11 @@ interface HeaderBarProps {
   isInstallingFfmpeg: boolean;
 }
 
-const MODES: { id: ToolMode; icon: typeof Shrink; labelKey: keyof I18nStrings }[] = [
-  { id: "compress", icon: Shrink, labelKey: "tabCompress" },
+const MODES: { id: ToolMode; icon: typeof ArrowsInSimple; labelKey: keyof I18nStrings }[] = [
+  { id: "compress", icon: ArrowsInSimple, labelKey: "tabCompress" },
   { id: "resize_crop", icon: Crop, labelKey: "tabResizeCrop" },
   { id: "trim_audio", icon: Scissors, labelKey: "tabTrimAudio" },
-  { id: "convert", icon: RefreshCw, labelKey: "tabConvert" },
+  { id: "convert", icon: ArrowsClockwise, labelKey: "tabConvert" },
 ];
 
 export function HeaderBar({
@@ -59,72 +72,87 @@ export function HeaderBar({
   isInstallingFfmpeg,
 }: HeaderBarProps) {
   const hasGpu = hw.nvenc || hw.qsv || hw.amf;
+  const [isMaximized, setIsMaximized] = useState(false);
+
+  useEffect(() => {
+    getWindowMaximized().then(setIsMaximized);
+    return subscribeWindowMaximized(setIsMaximized);
+  }, []);
+
+  const handleHeaderDoubleClick = (e: MouseEvent<HTMLElement>) => {
+    const target = e.target as HTMLElement;
+    if (target.closest("button, a, input, select, nav")) return;
+    toggleMaximizeWindow();
+  };
 
   return (
     <header
-      className="flex h-[52px] shrink-0 items-center justify-between border-b px-3 gap-3"
+      data-tauri-drag-region
+      onDoubleClick={handleHeaderDoubleClick}
+      className="flex h-12 shrink-0 items-center justify-between border-b pl-3 sm:pl-4 pr-3 sm:pr-0 gap-2 sm:gap-4"
       style={{
-        backgroundColor: "var(--surface-header)",
-        borderColor: "var(--border-hairline)",
+        backgroundColor: "var(--chrome-bg)",
+        borderColor: "var(--divider-subtle)",
       }}
     >
-      {/* Left: Brand & Queue Actions */}
-      <div className="flex items-center gap-2 min-w-[240px]">
-        <div className="flex items-center gap-2 pr-2">
-          <div
-            className="flex size-7 items-center justify-center rounded-[7px]"
-            style={{ backgroundColor: "var(--accent)", color: "#ffffff" }}
+      {/* Left: Brand and queue actions */}
+      <div data-tauri-drag-region className="flex items-center gap-2 shrink-0">
+        <div
+          data-tauri-drag-region
+          className="flex items-center gap-2 pr-2"
+          style={{ color: "var(--ink-primary)" }}
+        >
+          <BrandMark size={18} />
+          <span
+            data-tauri-drag-region
+            className="text-[13px] font-medium hidden sm:inline"
           >
-            <Shrink size={15} strokeWidth={2} />
-          </div>
-          <span className="text-[14px] font-semibold tracking-tight" style={{ color: "var(--text-primary)" }}>
             {t.appName}
           </span>
         </div>
 
         <button
           type="button"
-          className="adw-btn"
+          className="btn"
           onClick={onAddFiles}
           disabled={isProcessing}
           aria-label={t.addFiles}
+          title={t.addFiles}
         >
-          <Plus size={15} strokeWidth={1.75} />
-          <span>{t.addFiles}</span>
+          <Plus size={16} />
+          <span className="hidden md:inline">{t.addFiles}</span>
         </button>
 
         <button
           type="button"
-          className="adw-btn adw-btn-ghost px-2"
+          className="btn btn-ghost btn-icon hidden sm:inline-flex"
           onClick={onAddFolder}
           disabled={isProcessing}
           aria-label={t.addFolder}
           title={t.addFolder}
         >
-          <FolderPlus size={16} strokeWidth={1.5} />
+          <FolderPlus size={16} />
         </button>
 
-        {queueCount > 0 && (
-          <button
-            type="button"
-            className="adw-btn adw-btn-ghost px-2"
-            onClick={onClearQueue}
-            disabled={isProcessing}
-            aria-label={t.clearQueue}
-            title={t.clearQueue}
-          >
-            <Trash2 size={15} strokeWidth={1.5} />
-          </button>
-        )}
+        <button
+          type="button"
+          className="btn btn-ghost btn-icon hidden sm:inline-flex"
+          onClick={onClearQueue}
+          disabled={isProcessing || queueCount === 0}
+          aria-label={t.clearQueue}
+          title={t.clearQueue}
+        >
+          <Trash size={16} />
+        </button>
       </div>
 
-      {/* Center: GNOME ViewSwitcher */}
+      {/* Center: Concentric segmented mode switcher (outer 8px, padding 4px, inner 4px) */}
       <nav
         aria-label="Tools"
-        className="flex items-center p-1 rounded-[10px] border gap-1"
+        className="flex items-center p-1 rounded-[8px] border gap-1 min-w-0"
         style={{
-          backgroundColor: "var(--surface-input)",
-          borderColor: "var(--border-hairline)",
+          backgroundColor: "var(--field-bg)",
+          borderColor: "var(--divider-subtle)",
         }}
       >
         {MODES.map(({ id, icon: Icon, labelKey }) => {
@@ -134,121 +162,192 @@ export function HeaderBar({
               key={id}
               type="button"
               onClick={() => onModeChange(id)}
-              className="flex items-center gap-1.5 h-[28px] px-3 rounded-[7px] text-[12.5px] font-medium cursor-pointer"
+              aria-pressed={active}
+              aria-label={t[labelKey]}
+              title={t[labelKey]}
+              className="flex items-center justify-center gap-2 h-7 px-2 md:px-3 rounded-[4px] text-[13px] font-medium cursor-pointer whitespace-nowrap shrink-0"
               style={{
-                backgroundColor: active ? "var(--surface-card)" : "transparent",
-                color: active ? "var(--text-primary)" : "var(--text-secondary)",
-                boxShadow: active ? "var(--shadow-card)" : "none",
-                border: active ? "1px solid var(--border-hairline)" : "1px solid transparent",
-                transition: "background-color 140ms var(--ease-ui), color 140ms var(--ease-ui)",
+                backgroundColor: active ? "var(--control-bg)" : "transparent",
+                color: active ? "var(--ink-primary)" : "var(--ink-secondary)",
+                boxShadow: active ? "var(--shadow-control)" : "none",
+                border: active ? "1px solid var(--divider-subtle)" : "1px solid transparent",
+                transition: "background-color 140ms var(--ease-out), color 140ms var(--ease-out)",
               }}
             >
-              <Icon size={14} strokeWidth={1.6} />
-              <span>{t[labelKey]}</span>
+              <Icon size={16} weight={active ? "fill" : "regular"} />
+              <span className="hidden lg:inline">{t[labelKey]}</span>
             </button>
           );
         })}
       </nav>
 
-      {/* Right: Hardware Status, Theme, Settings */}
-      <div className="flex items-center justify-end gap-1.5 min-w-[240px]">
+      {/* Right: Hardware status, theme toggle, settings, custom window controls */}
+      <div data-tauri-drag-region className="flex items-center justify-end shrink-0">
         <div
-          className="hidden xl:flex items-center gap-1.5 h-[26px] px-2.5 rounded-[6px] text-[11.5px] font-mono tabular-nums border"
-          style={{
-            backgroundColor: hasGpu ? "var(--accent-soft)" : "var(--surface-raised)",
-            color: hasGpu ? "var(--accent)" : "var(--text-muted)",
-            borderColor: "var(--border-hairline)",
-          }}
+          data-tauri-drag-region
+          className="flex items-center gap-1 sm:gap-2 sm:pr-2"
         >
-          {hasGpu ? <Zap size={12} strokeWidth={2} /> : <Cpu size={12} strokeWidth={1.75} />}
-          <span>{hw.ffmpegAvailable ? hw.recommendedEncoder : t.cpuOnly}</span>
-        </div>
+          <div
+            data-tauri-drag-region
+            className="hidden xl:flex items-center gap-2 px-2 text-[12px] tabular-nums"
+            style={{
+              color: hasGpu ? "var(--action-subtle-ink)" : "var(--ink-muted)",
+            }}
+          >
+            {hasGpu ? <Lightning size={16} weight="fill" /> : <Cpu size={16} />}
+            <span>{hw.ffmpegAvailable ? hw.recommendedEncoder : t.cpuOnly}</span>
+          </div>
 
-        <button
-          type="button"
-          className="adw-btn adw-btn-ghost size-8 p-0"
-          onClick={onThemeToggle}
-          aria-label={t.theme}
-          title={theme === "dark" ? t.light : t.dark}
-        >
-          {theme === "dark" ? <Sun size={16} strokeWidth={1.5} /> : <Moon size={16} strokeWidth={1.5} />}
-        </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon"
+            onClick={onThemeToggle}
+            aria-label={theme === "dark" ? t.light : t.dark}
+            title={theme === "dark" ? t.light : t.dark}
+          >
+            {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+          </button>
 
-        <Popover.Root>
-          <Popover.Trigger asChild>
-            <button
-              type="button"
-              className="adw-btn adw-btn-ghost size-8 p-0"
-              aria-label={t.settings}
-              title={t.settings}
-            >
-              <Settings size={16} strokeWidth={1.5} />
-            </button>
-          </Popover.Trigger>
-          <Popover.Portal>
-            <Popover.Content
-              align="end"
-              sideOffset={6}
-              className="w-[260px] p-3 rounded-[12px] border z-50"
-              style={{
-                backgroundColor: "var(--surface-card)",
-                borderColor: "var(--border-strong)",
-                boxShadow: "var(--shadow-popover)",
-              }}
-            >
-              <div className="flex flex-col gap-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-[12.5px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                    {t.language}
-                  </span>
+          <Popover.Root>
+            <Popover.Trigger asChild>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon"
+                aria-label={t.settings}
+                title={t.settings}
+              >
+                <Gear size={16} />
+              </button>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content
+                align="end"
+                sideOffset={8}
+                className="popover-surface w-64 p-4 z-50"
+              >
+                <div className="flex flex-col gap-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
+                      {t.language}
+                    </span>
+                    <div
+                      className="flex p-1 rounded-[8px] border gap-1"
+                      style={{
+                        backgroundColor: "var(--field-bg)",
+                        borderColor: "var(--divider-subtle)",
+                      }}
+                    >
+                      {(["en", "vi"] as const).map((code) => {
+                        const selected = lang === code;
+                        return (
+                          <button
+                            key={code}
+                            type="button"
+                            onClick={() => onLangChange(code)}
+                            aria-pressed={selected}
+                            className="px-2 h-6 rounded-[4px] text-[12px] font-medium cursor-pointer"
+                            style={{
+                              backgroundColor: selected ? "var(--control-bg)" : "transparent",
+                              color: selected ? "var(--ink-primary)" : "var(--ink-muted)",
+                              boxShadow: selected ? "var(--shadow-control)" : "none",
+                            }}
+                          >
+                            {code === "en" ? "EN" : "VI"}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <div
-                    className="flex p-0.5 rounded-[7px] border"
-                    style={{ backgroundColor: "var(--surface-input)", borderColor: "var(--border-hairline)" }}
+                    className="border-t pt-3 flex flex-col gap-3"
+                    style={{ borderColor: "var(--divider-subtle)" }}
                   >
-                    {(["en", "vi"] as const).map((code) => (
-                      <button
-                        key={code}
-                        type="button"
-                        onClick={() => onLangChange(code)}
-                        className="px-2.5 h-[24px] rounded-[5px] text-[12px] font-medium cursor-pointer"
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
+                        FFmpeg
+                      </span>
+                      <span
+                        className="text-[12px]"
                         style={{
-                          backgroundColor: lang === code ? "var(--surface-card)" : "transparent",
-                          color: lang === code ? "var(--text-primary)" : "var(--text-muted)",
+                          color: hw.ffmpegAvailable ? "var(--state-saved)" : "var(--state-warning)",
                         }}
                       >
-                        {code === "en" ? "EN" : "VI"}
+                        {hw.ffmpegAvailable ? t.ffmpegReady : t.ffmpegMissing}
+                      </span>
+                    </div>
+                    {!hw.ffmpegAvailable && (
+                      <button
+                        type="button"
+                        className="btn btn-primary w-full"
+                        onClick={onInstallFfmpeg}
+                        disabled={isInstallingFfmpeg}
+                      >
+                        {isInstallingFfmpeg ? t.installing : t.installFfmpeg}
                       </button>
-                    ))}
+                    )}
                   </div>
-                </div>
 
-                <div className="border-t pt-2.5 flex flex-col gap-2" style={{ borderColor: "var(--border-hairline)" }}>
-                  <div className="flex items-center justify-between">
-                    <span className="text-[12.5px] font-medium" style={{ color: "var(--text-secondary)" }}>
-                      FFmpeg
-                    </span>
-                    <span
-                      className="text-[11.5px] font-mono"
-                      style={{ color: hw.ffmpegAvailable ? "var(--semantic-saved)" : "var(--semantic-warn)" }}
-                    >
-                      {hw.ffmpegAvailable ? t.ffmpegReady : t.ffmpegMissing}
-                    </span>
-                  </div>
-                  {!hw.ffmpegAvailable && (
+                  <div className="sm:hidden border-t pt-3 flex gap-2" style={{ borderColor: "var(--divider-subtle)" }}>
                     <button
                       type="button"
-                      className="adw-btn adw-btn-primary w-full"
-                      onClick={onInstallFfmpeg}
-                      disabled={isInstallingFfmpeg}
+                      className="btn flex-1"
+                      onClick={onAddFolder}
+                      disabled={isProcessing}
                     >
-                      {isInstallingFfmpeg ? t.installing : t.installFfmpeg}
+                      <FolderPlus size={16} />
+                      <span>{t.addFolder}</span>
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      className="btn btn-icon"
+                      onClick={onClearQueue}
+                      disabled={isProcessing || queueCount === 0}
+                      aria-label={t.clearQueue}
+                      title={t.clearQueue}
+                    >
+                      <Trash size={16} />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            </Popover.Content>
-          </Popover.Portal>
-        </Popover.Root>
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
+        </div>
+
+        {/* Custom Frameless Window Controls (replaces native Windows titlebar) */}
+        <div
+          className="hidden sm:flex items-center border-l h-12"
+          style={{ borderColor: "var(--divider-subtle)" }}
+        >
+          <button
+            type="button"
+            className="win-btn"
+            onClick={minimizeWindow}
+            aria-label={t.minimizeWindow}
+            title={t.minimizeWindow}
+          >
+            <Minus size={14} />
+          </button>
+          <button
+            type="button"
+            className="win-btn"
+            onClick={toggleMaximizeWindow}
+            aria-label={isMaximized ? t.restoreWindow : t.maximizeWindow}
+            title={isMaximized ? t.restoreWindow : t.maximizeWindow}
+          >
+            {isMaximized ? <CopySimple size={14} /> : <Square size={12} />}
+          </button>
+          <button
+            type="button"
+            className="win-btn win-btn-close"
+            onClick={closeWindow}
+            aria-label={t.closeWindow}
+            title={t.closeWindow}
+          >
+            <X size={14} />
+          </button>
+        </div>
       </div>
     </header>
   );
