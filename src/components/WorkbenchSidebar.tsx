@@ -151,9 +151,18 @@ export function WorkbenchSidebar({
                       {res?.status === "done" ? (
                         <span
                           className="inline-flex items-center gap-1 truncate"
-                          style={{ color: "var(--state-saved)" }}
+                          style={{
+                            color:
+                              res.savedPercent >= 0
+                                ? "var(--state-saved)"
+                                : "var(--state-warning)",
+                          }}
                         >
-                          <CheckCircle size={12} weight="fill" className="shrink-0" />
+                          {res.savedPercent >= 0 ? (
+                            <CheckCircle size={12} weight="fill" className="shrink-0" />
+                          ) : (
+                            <WarningCircle size={12} weight="fill" className="shrink-0" />
+                          )}
                           <span>{formatBytes(res.outputBytes)}</span>
                           <span>
                             {res.savedPercent >= 0
@@ -228,7 +237,9 @@ export function WorkbenchSidebar({
                           res?.status === "error"
                             ? "var(--state-danger)"
                             : res?.status === "done"
-                              ? "var(--state-saved)"
+                              ? res.savedPercent >= 0
+                                ? "var(--state-saved)"
+                                : "var(--state-warning)"
                               : "var(--action-primary)",
                         transition: "width 160ms var(--ease-out)",
                       }}

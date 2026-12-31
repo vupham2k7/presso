@@ -1,24 +1,28 @@
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use image::{ImageBuffer, Rgba};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::engine::{ffmpeg_engine, image_engine, queue};
 use crate::models::{
-    FfmpegDownloadProgress, HwCapabilities, JobOptions, JobResult, MediaInfo, PreviewResult,
+    FfmpegDownloadProgress, HwCapabilities, JobOptions, JobResult, LaunchIntent, MediaInfo,
+    PreviewResult,
 };
+use crate::shell_menu;
 
 pub struct AppState {
     pub cancel_flag: Arc<AtomicBool>,
+    pub pending_intent: Mutex<Option<LaunchIntent>>,
 }
 
 impl Default for AppState {
     fn default() -> Self {
         Self {
             cancel_flag: Arc::new(AtomicBool::new(false)),
+            pending_intent: Mutex::new(None),
         }
     }
 }
@@ -213,4 +217,27 @@ pub fn open_parent_folder(app: AppHandle, path: String) -> Result<(), String> {
     app.opener()
         .open_path(dir.to_string_lossy().as_ref(), None::<&str>)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn take_launch_intent(state: State<'_, AppState>) -> Option<LaunchIntent> {
+    state.pending_intent.lock().ok().and_then(|mut g| g.take())
+}
+
+#[tauri::command]
+pub fn get_context_menu_status() -> bool {
+    shell_menu::is_context_menu_installed()
+}
+
+#[tauri::command]
+pub fn set_context_menu_enabled(enabled: bool) -> Result<bool, String> {
+    if enabled {
+        shell_menu::set_user_disabled_flag(false);
+        shell_menu::install_context_menu()?;
+        Ok(true)
+    } else {
+        shell_menu::set_user_disabled_flag(true);
+        shell_menu::uninstall_context_menu()?;
+        Ok(false)
+    }
 }

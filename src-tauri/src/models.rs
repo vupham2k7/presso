@@ -184,6 +184,10 @@ pub enum VideoCodec {
     Vp9,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobOptions {
@@ -192,6 +196,8 @@ pub struct JobOptions {
     pub png_lossy: bool,
     pub strip_metadata: bool,
     pub target_size_mb: Option<f64>,
+    #[serde(default = "default_true")]
+    pub auto_downscale: bool,
     pub use_gpu: bool,
     pub video_codec: VideoCodec,
     pub audio_bitrate_kbps: u32,
@@ -275,6 +281,14 @@ pub struct FfmpegDownloadProgress {
     pub message: String,
     pub done: bool,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchIntent {
+    pub action: String,
+    pub paths: Vec<String>,
+    pub auto_run: bool,
 }
 
 pub fn classify_extension(ext: &str) -> MediaKind {

@@ -86,6 +86,7 @@ export interface JobOptions {
   pngLossy: boolean;
   stripMetadata: boolean;
   targetSizeMb: number | null;
+  autoDownscale: boolean;
   useGpu: boolean;
   videoCodec: VideoCodec;
   audioBitrateKbps: number;
@@ -155,12 +156,19 @@ export interface FfmpegDownloadProgress {
   error?: string | null;
 }
 
+export interface LaunchIntent {
+  action: string;
+  paths: string[];
+  autoRun: boolean;
+}
+
 export const DEFAULT_OPTIONS: JobOptions = {
   mode: "compress",
   quality: 80,
   pngLossy: false,
   stripMetadata: true,
   targetSizeMb: null,
+  autoDownscale: true,
   useGpu: true,
   videoCodec: "h264",
   audioBitrateKbps: 128,

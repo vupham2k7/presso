@@ -17,6 +17,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import * as Popover from "@radix-ui/react-popover";
+import * as Switch from "@radix-ui/react-switch";
 import { useEffect, useState, type MouseEvent } from "react";
 import type { I18nStrings, Lang } from "../i18n";
 import type { HwCapabilities, ToolMode } from "../types";
@@ -45,6 +46,8 @@ interface HeaderBarProps {
   onLangChange: (lang: Lang) => void;
   onInstallFfmpeg: () => void;
   isInstallingFfmpeg: boolean;
+  contextMenuEnabled: boolean;
+  onToggleContextMenu: (enabled: boolean) => void;
 }
 
 const MODES: { id: ToolMode; icon: typeof ArrowsInSimple; labelKey: keyof I18nStrings }[] = [
@@ -70,6 +73,8 @@ export function HeaderBar({
   onLangChange,
   onInstallFfmpeg,
   isInstallingFfmpeg,
+  contextMenuEnabled,
+  onToggleContextMenu,
 }: HeaderBarProps) {
   const hasGpu = hw.nvenc || hw.qsv || hw.amf;
   const [isMaximized, setIsMaximized] = useState(false);
@@ -221,10 +226,10 @@ export function HeaderBar({
             </Popover.Trigger>
             <Popover.Portal>
               <Popover.Content
-                align="end"
-                sideOffset={8}
-                className="popover-surface w-64 p-4 z-50"
-              >
+              align="end"
+              sideOffset={8}
+              className="popover-surface w-72 p-4 z-50"
+            >
                 <div className="flex flex-col gap-4">
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
@@ -257,6 +262,28 @@ export function HeaderBar({
                         );
                       })}
                     </div>
+                  </div>
+
+                  <div
+                    className="border-t pt-3 flex items-center justify-between gap-3"
+                    style={{ borderColor: "var(--divider-subtle)" }}
+                  >
+                    <div className="flex flex-col gap-1 min-w-0">
+                      <label htmlFor="explorer-menu-switch" className="text-[13px] cursor-pointer">
+                        {t.explorerMenu}
+                      </label>
+                      <span className="text-[12px]" style={{ color: "var(--ink-muted)" }}>
+                        {t.explorerMenuHint}
+                      </span>
+                    </div>
+                    <Switch.Root
+                      id="explorer-menu-switch"
+                      className="switch"
+                      checked={contextMenuEnabled}
+                      onCheckedChange={onToggleContextMenu}
+                    >
+                      <Switch.Thumb className="switch-thumb" />
+                    </Switch.Root>
                   </div>
 
                   <div

@@ -212,9 +212,41 @@ pub fn probe_media(path: &Path, ffmpeg_path: Option<&Path>) -> Result<MediaInfo,
             let stderr = String::from_utf8_lossy(&out.stderr);
             parse_ffmpeg_probe_stderr(&stderr, &mut info);
         }
+        if matches!(kind, MediaKind::Video | MediaKind::Audio)
+            && info.duration_secs.unwrap_or(0.0) <= 0.0
+        {
+            if let Some(secs) = probe_duration_fallback(ff, path) {
+                info.duration_secs = Some(secs);
+            }
+        }
     }
 
     Ok(info)
+}
+
+pub fn probe_duration_fallback(ffmpeg_path: &Path, path: &Path) -> Option<f64> {
+    let out = new_ffmpeg_command(ffmpeg_path)
+        .args(["-hide_banner", "-i"])
+        .arg(path)
+        .args(["-map", "0:v:0?", "-c", "copy", "-f", "null", "-"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .ok()?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let mut last_secs: Option<f64> = None;
+    for line in stderr.lines() {
+        if let Some(t) = line.split("time=").nth(1) {
+            if let Some(tc) = t.split_whitespace().next() {
+                if let Some(secs) = parse_timecode(tc) {
+                    if secs > 0.0 {
+                        last_secs = Some(secs);
+                    }
+                }
+            }
+        }
+    }
+    last_secs
 }
 
 fn parse_ffmpeg_probe_stderr(stderr: &str, info: &mut MediaInfo) {
@@ -309,17 +341,58 @@ pub fn format_timecode(secs: f64) -> String {
     format!("{h:02}:{m:02}:{s:06.3}")
 }
 
+/// Caps audio bitrate when targeting a tight total file size so video retains usable quality.
+pub fn effective_target_audio_kbps(
+    target_mb: f64,
+    duration_secs: f64,
+    requested_audio_kbps: u32,
+    has_audio: bool,
+) -> u32 {
+    if !has_audio {
+        return 0;
+    }
+    let safe_dur = duration_secs.max(1.0);
+    let total_kbps = (target_mb.max(0.5) * 8192.0 * 0.92) / safe_dur;
+    if total_kbps < 500.0 {
+        requested_audio_kbps.min(64)
+    } else if total_kbps < 1000.0 {
+        requested_audio_kbps.min(96)
+    } else {
+        requested_audio_kbps.min(128)
+    }
+}
+
+/// Pure function: returns a smart max height cap when targeting a tight video bitrate
+/// so low-bitrate encodes stay crisp instead of blocky macroblocks. Never upscales.
+pub fn compute_smart_video_max_height(video_kbps: u32, src_height: Option<u32>) -> Option<u32> {
+    let cap = if video_kbps < 450 {
+        480
+    } else if video_kbps < 1200 {
+        720
+    } else if video_kbps < 2800 {
+        1080
+    } else {
+        return None;
+    };
+    if let Some(h) = src_height {
+        if h <= cap {
+            return None;
+        }
+    }
+    Some(cap)
+}
+
 /// Pure function: calculates target video bitrate in kbps for a target file size (MB).
-/// Leaves 5% container overhead headroom and enforces a safe minimum floor.
+/// Leaves 8% container/muxing overhead headroom and enforces a safe minimum floor.
 pub fn calculate_target_video_bitrate_kbps(
     target_mb: f64,
     duration_secs: f64,
     audio_kbps: u32,
 ) -> u32 {
     let safe_dur = duration_secs.max(1.0);
-    let total_kbps = (target_mb.max(0.5) * 8192.0 * 0.95) / safe_dur;
+    let total_kbps = (target_mb.max(0.5) * 8192.0 * 0.92) / safe_dur;
     let video_kbps = total_kbps - (audio_kbps as f64);
-    video_kbps.round().max(150.0) as u32
+    video_kbps.round().max(100.0) as u32
 }
 
 pub fn resolve_av_output_path(info: &MediaInfo, options: &JobOptions) -> PathBuf {
@@ -496,6 +569,22 @@ pub fn build_ffmpeg_args(
         return args;
     }
 
+    // Pre-compute target-size bitrate so we can apply smart auto-downscale before building -vf
+    let mut effective_audio_kbps = options.audio_bitrate_kbps;
+    let target_video_kbps = options.target_size_mb.map(|target_mb| {
+        let dur = if trim_active {
+            options.trim.end_secs - options.trim.start_secs
+        } else {
+            info.duration_secs.unwrap_or(10.0)
+        };
+        effective_audio_kbps = if options.mute_video || !info.has_audio {
+            0
+        } else {
+            effective_target_audio_kbps(target_mb, dur, options.audio_bitrate_kbps, info.has_audio)
+        };
+        calculate_target_video_bitrate_kbps(target_mb, dur, effective_audio_kbps)
+    });
+
     // Compose Video Filter Graph
     let mut filters = Vec::new();
     if let Some(cf) = build_crop_filter(info, &options.crop) {
@@ -555,6 +644,12 @@ pub fn build_ffmpeg_args(
                 filters.push(format!("scale=-2:{}:flags=lanczos", even_h.max(2)));
             }
         }
+    } else if options.auto_downscale {
+        if let Some(v_kbps) = target_video_kbps {
+            if let Some(max_h) = compute_smart_video_max_height(v_kbps, info.height) {
+                filters.push(format!("scale=-2:'min(ih,{max_h})':flags=lanczos"));
+            }
+        }
     }
     if !filters.is_empty() {
         args.push("-vf".into());
@@ -562,9 +657,11 @@ pub fn build_ffmpeg_args(
     }
 
     // Video codec selection (GPU vs CPU)
-    let crf = ((100 - options.quality.clamp(1, 100)) as f64 * 0.42)
+    // Calibrated perceptual curve: q=100 -> CRF 18, q=78 -> CRF 24, q=50 -> CRF 32, q=10 -> CRF 44
+    let q = options.quality.clamp(10, 100) as f64;
+    let crf = (18.0 + ((100.0 - q) / 90.0) * 26.0)
         .round()
-        .clamp(14.0, 44.0) as u32;
+        .clamp(18.0, 44.0) as u32;
 
     let effective_codec = if options.video_format == VideoFormat::Webm {
         VideoCodec::Vp9
@@ -575,32 +672,51 @@ pub fn build_ffmpeg_args(
     let encoder_name = select_video_encoder(effective_codec, options.use_gpu, hw);
     args.extend(["-c:v".into(), encoder_name.clone()]);
 
-    if let Some(target_mb) = options.target_size_mb {
-        let dur = if trim_active {
-            options.trim.end_secs - options.trim.start_secs
+    if let Some(v_kbps) = target_video_kbps {
+        let maxrate = (v_kbps as f64 * 1.10).round() as u32;
+        let bufsize = (v_kbps as f64 * 1.5).round() as u32;
+
+        if encoder_name.ends_with("_nvenc") {
+            args.extend([
+                "-rc".into(),
+                "vbr".into(),
+                "-preset".into(),
+                "p4".into(),
+                "-b:v".into(),
+                format!("{v_kbps}k"),
+                "-maxrate".into(),
+                format!("{maxrate}k"),
+                "-bufsize".into(),
+                format!("{bufsize}k"),
+            ]);
+        } else if encoder_name == "libx264" || encoder_name == "libx265" {
+            args.extend([
+                "-preset".into(),
+                "medium".into(),
+                "-b:v".into(),
+                format!("{v_kbps}k"),
+                "-maxrate".into(),
+                format!("{maxrate}k"),
+                "-bufsize".into(),
+                format!("{bufsize}k"),
+            ]);
         } else {
-            info.duration_secs.unwrap_or(10.0)
-        };
-        let audio_kbps = if options.mute_video || !info.has_audio {
-            0
-        } else {
-            options.audio_bitrate_kbps
-        };
-        let v_kbps = calculate_target_video_bitrate_kbps(target_mb, dur, audio_kbps);
-        args.extend([
-            "-b:v".into(),
-            format!("{v_kbps}k"),
-            "-maxrate".into(),
-            format!("{}k", (v_kbps as f64 * 1.15).round() as u32),
-            "-bufsize".into(),
-            format!("{}k", v_kbps * 2),
-        ]);
+            args.extend([
+                "-b:v".into(),
+                format!("{v_kbps}k"),
+                "-maxrate".into(),
+                format!("{maxrate}k"),
+                "-bufsize".into(),
+                format!("{bufsize}k"),
+            ]);
+        }
     } else if encoder_name.ends_with("_nvenc") {
+        let nvenc_cq = (crf + 2).min(46);
         args.extend([
             "-rc".into(),
             "vbr".into(),
             "-cq".into(),
-            crf.to_string(),
+            nvenc_cq.to_string(),
             "-preset".into(),
             "p4".into(),
         ]);
@@ -634,7 +750,7 @@ pub fn build_ffmpeg_args(
         } else {
             AudioFormat::Aac
         };
-        append_audio_codec_args(&mut args, target_a, options.audio_bitrate_kbps);
+        append_audio_codec_args(&mut args, target_a, effective_audio_kbps);
     }
 
     args.push(output.into());
@@ -732,72 +848,125 @@ pub fn run_ffmpeg_job<F>(
 where
     F: Fn(f64, Option<String>) + Send + 'static,
 {
-    let output_path = resolve_av_output_path(info, options);
+    let mut effective_info = info.clone();
+    let trim_active = options.trim.enabled && options.trim.end_secs > options.trim.start_secs;
+
+    if matches!(effective_info.kind, MediaKind::Video | MediaKind::Audio)
+        && effective_info.duration_secs.unwrap_or(0.0) <= 0.0
+    {
+        if let Ok(probed) = probe_media(Path::new(&effective_info.path), Some(ffmpeg_path)) {
+            if probed.duration_secs.unwrap_or(0.0) > 0.0 {
+                effective_info.duration_secs = probed.duration_secs;
+            }
+            if effective_info.width.is_none() {
+                effective_info.width = probed.width;
+            }
+            if effective_info.height.is_none() {
+                effective_info.height = probed.height;
+            }
+            if probed.bitrate_kbps.is_some() {
+                effective_info.bitrate_kbps = probed.bitrate_kbps;
+            }
+            effective_info.has_audio = probed.has_audio;
+        }
+    }
+
+    if options.target_size_mb.is_some()
+        && !trim_active
+        && effective_info.duration_secs.unwrap_or(0.0) <= 0.0
+    {
+        return Err(FfmpegError::Failed(
+            "Could not determine media duration for target file size.".into(),
+        ));
+    }
+
+    let output_path = resolve_av_output_path(&effective_info, options);
     if let Some(parent) = output_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
 
-    let args = build_ffmpeg_args(
-        &info.path,
-        &output_path.to_string_lossy(),
-        info,
-        options,
-        hw,
-    );
-
-    let mut child = new_ffmpeg_command(ffmpeg_path)
-        .args(&args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()?;
-
-    let total_dur = if options.trim.enabled && options.trim.end_secs > options.trim.start_secs {
+    let total_dur = if trim_active {
         options.trim.end_secs - options.trim.start_secs
     } else {
-        info.duration_secs.unwrap_or(1.0)
+        effective_info.duration_secs.unwrap_or(1.0)
     }
     .max(0.1);
 
-    let mut last_error_line = String::new();
-    if let Some(stderr) = child.stderr.take() {
-        let reader = BufReader::new(stderr);
-        for line in reader.lines().map_while(Result::ok) {
-            if cancel.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = std::fs::remove_file(&output_path);
-                return Err(FfmpegError::Cancelled);
-            }
-            if let Some(t) = line.split("time=").nth(1) {
-                if let Some(tc) = t.split_whitespace().next() {
-                    if let Some(secs) = parse_timecode(tc) {
-                        let speed = line
-                            .split("speed=")
-                            .nth(1)
-                            .and_then(|s| s.split_whitespace().next())
-                            .map(|s| s.to_string());
-                        let pct = (secs / total_dur).clamp(0.0, 0.99);
-                        on_progress(pct, speed);
-                    }
+    let run_once = |job_opts: &JobOptions| -> Result<u64, FfmpegError> {
+        let args = build_ffmpeg_args(
+            &effective_info.path,
+            &output_path.to_string_lossy(),
+            &effective_info,
+            job_opts,
+            hw,
+        );
+
+        let mut child = new_ffmpeg_command(ffmpeg_path)
+            .args(&args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
+
+        let mut last_error_line = String::new();
+        if let Some(stderr) = child.stderr.take() {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().map_while(Result::ok) {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = std::fs::remove_file(&output_path);
+                    return Err(FfmpegError::Cancelled);
                 }
-            } else if !line.trim().is_empty() {
-                last_error_line = line;
+                if let Some(t) = line.split("time=").nth(1) {
+                    if let Some(tc) = t.split_whitespace().next() {
+                        if let Some(secs) = parse_timecode(tc) {
+                            let speed = line
+                                .split("speed=")
+                                .nth(1)
+                                .and_then(|s| s.split_whitespace().next())
+                                .map(|s| s.to_string());
+                            let pct = (secs / total_dur).clamp(0.0, 0.99);
+                            on_progress(pct, speed);
+                        }
+                    }
+                } else if !line.trim().is_empty() {
+                    last_error_line = line;
+                }
             }
+        }
+
+        let status = child.wait()?;
+        if !status.success() {
+            let _ = std::fs::remove_file(&output_path);
+            return Err(FfmpegError::Failed(if last_error_line.is_empty() {
+                "FFmpeg exited with error".into()
+            } else {
+                last_error_line
+            }));
+        }
+
+        Ok(std::fs::metadata(&output_path)?.len())
+    };
+
+    let mut output_bytes = run_once(options)?;
+
+    // Automatic corrective passes (up to 2) so output strictly stays <= target_size_mb
+    if let Some(target_mb) = options.target_size_mb {
+        let target_bytes = target_mb * 1024.0 * 1024.0;
+        let mut current_target_mb = target_mb;
+        for _ in 0..2 {
+            if (output_bytes as f64) <= target_bytes {
+                break;
+            }
+            let ratio = target_bytes / (output_bytes as f64);
+            current_target_mb = (current_target_mb * ratio * 0.90).max(0.4);
+            let mut retry_opts = options.clone();
+            retry_opts.target_size_mb = Some(current_target_mb);
+            output_bytes = run_once(&retry_opts)?;
         }
     }
 
-    let status = child.wait()?;
-    if !status.success() {
-        let _ = std::fs::remove_file(&output_path);
-        return Err(FfmpegError::Failed(if last_error_line.is_empty() {
-            "FFmpeg exited with error".into()
-        } else {
-            last_error_line
-        }));
-    }
-
-    let output_bytes = std::fs::metadata(&output_path)?.len();
-    Ok((output_path, info.size_bytes, output_bytes))
+    Ok((output_path, effective_info.size_bytes, output_bytes))
 }
 
 #[cfg(test)]
@@ -830,6 +999,7 @@ mod tests {
             png_lossy: false,
             strip_metadata: true,
             target_size_mb: None,
+            auto_downscale: true,
             use_gpu: false,
             video_codec: VideoCodec::H264,
             audio_bitrate_kbps: 128,
@@ -867,7 +1037,75 @@ mod tests {
         let br = calculate_target_video_bitrate_kbps(8.0, 60.0, 128);
         assert!(br > 800 && br < 1000, "unexpected bitrate: {br}");
         let floor = calculate_target_video_bitrate_kbps(1.0, 600.0, 128);
-        assert_eq!(floor, 150);
+        assert_eq!(floor, 100);
+    }
+
+    #[test]
+    fn test_target_bitrate_email_24mb_3m17s() {
+        let a_kbps = effective_target_audio_kbps(24.0, 197.0, 128, true);
+        let v_kbps = calculate_target_video_bitrate_kbps(24.0, 197.0, a_kbps);
+        assert!(a_kbps <= 96, "expected capped audio kbps, got {a_kbps}");
+        assert!(
+            (750..=950).contains(&v_kbps),
+            "expected ~820 kbps for 24 MB / 197s, got {v_kbps}"
+        );
+    }
+
+    #[test]
+    fn test_nvenc_target_size_uses_vbr_and_cap() {
+        let mut info = sample_video_info();
+        info.duration_secs = Some(197.0);
+        let mut opts = base_options();
+        opts.use_gpu = true;
+        opts.target_size_mb = Some(24.0);
+        let hw = HwCapabilities {
+            ffmpeg_available: true,
+            ffmpeg_path: Some("ffmpeg".into()),
+            nvenc: true,
+            qsv: false,
+            amf: false,
+            recommended_encoder: "h264_nvenc".into(),
+        };
+        let args = build_ffmpeg_args("in.mp4", "out.mp4", &info, &opts, &hw);
+        assert!(args.contains(&"h264_nvenc".into()));
+        assert!(args.contains(&"-rc".into()));
+        assert!(args.contains(&"vbr".into()));
+        assert!(args.contains(&"-b:v".into()));
+        assert!(args.contains(&"-maxrate".into()));
+        assert!(args.contains(&"-bufsize".into()));
+    }
+
+    #[test]
+    fn test_compute_smart_video_max_height() {
+        assert_eq!(compute_smart_video_max_height(820, Some(1080)), Some(720));
+        assert_eq!(compute_smart_video_max_height(320, Some(1080)), Some(480));
+        assert_eq!(compute_smart_video_max_height(820, Some(720)), None);
+        assert_eq!(compute_smart_video_max_height(4000, Some(1080)), None);
+    }
+
+    #[test]
+    fn test_auto_downscale_and_calibrated_crf() {
+        let mut info = sample_video_info();
+        info.duration_secs = Some(197.0);
+        let mut opts = base_options();
+        opts.target_size_mb = Some(24.0);
+        opts.auto_downscale = true;
+        let args = build_ffmpeg_args("in.mp4", "out.mp4", &info, &opts, &cpu_hw());
+        let joined = args.join(" ");
+        assert!(
+            joined.contains("scale=-2:'min(ih,720)'"),
+            "expected smart 720p downscale in args: {joined}"
+        );
+
+        let mut q_opts = base_options();
+        q_opts.quality = 78;
+        let q_args = build_ffmpeg_args("in.mp4", "out.mp4", &info, &q_opts, &cpu_hw());
+        let crf_pos = q_args.iter().position(|a| a == "-crf").expect("missing -crf");
+        let crf_val: u32 = q_args[crf_pos + 1].parse().unwrap();
+        assert!(
+            (23..=26).contains(&crf_val),
+            "expected calibrated CRF 23-26 for quality 78, got {crf_val}"
+        );
     }
 
     #[test]

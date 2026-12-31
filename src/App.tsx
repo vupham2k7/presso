@@ -18,6 +18,7 @@ import {
   type JobOptions,
   type JobProgressEvent,
   type JobResult,
+  type LaunchIntent,
   type MediaInfo,
   type MediaKind,
   type PreviewResult,
@@ -89,6 +90,7 @@ export function App() {
   const [mobilePane, setMobilePane] = useState<MobilePane>("stage");
   const [options, setOptions] = useState<JobOptions>(DEFAULT_OPTIONS);
   const [hw, setHw] = useState<HwCapabilities>(INITIAL_HW);
+  const [contextMenuEnabled, setContextMenuEnabled] = useState(true);
   const [isInstallingFfmpeg, setIsInstallingFfmpeg] = useState(false);
 
   const [preview, setPreview] = useState<PreviewResult | null>(null);
@@ -129,6 +131,9 @@ export function App() {
     if (!tauriMode) return;
     invoke<HwCapabilities>("detect_capabilities")
       .then(setHw)
+      .catch(() => {});
+    invoke<boolean>("get_context_menu_status")
+      .then(setContextMenuEnabled)
       .catch(() => {});
   }, [tauriMode]);
 
@@ -359,34 +364,156 @@ export function App() {
     }
   };
 
+  const buildOptionsForAction = useCallback(
+    (action: string, base: JobOptions): JobOptions => {
+      switch (action) {
+        case "compress_balanced":
+          return { ...base, mode: "compress", quality: 78, targetSizeMb: null, pngLossy: false };
+        case "compress_discord":
+          return { ...base, mode: "compress", quality: 70, targetSizeMb: 7.5 };
+        case "compress_email":
+          return { ...base, mode: "compress", quality: 75, targetSizeMb: 24 };
+        case "strip_metadata":
+          return { ...base, mode: "compress", quality: 92, stripMetadata: true, targetSizeMb: null };
+        case "resize_crop":
+          return { ...base, mode: "resize_crop", crop: { ...base.crop, enabled: true } };
+        case "trim_audio":
+          return { ...base, mode: "trim_audio", trim: { ...base.trim, enabled: true } };
+        case "convert_webp":
+          return { ...base, mode: "convert", imageFormat: "webp" };
+        case "convert_jpeg":
+          return { ...base, mode: "convert", imageFormat: "jpeg" };
+        case "convert_png":
+          return { ...base, mode: "convert", imageFormat: "png" };
+        case "convert_avif":
+          return { ...base, mode: "convert", imageFormat: "avif" };
+        case "convert_mp4":
+          return { ...base, mode: "convert", videoFormat: "mp4", videoCodec: "h264" };
+        case "convert_gif":
+          return { ...base, mode: "convert", videoFormat: "gif" };
+        case "extract_mp3":
+          return { ...base, mode: "trim_audio", extractAudio: true, muteVideo: false, audioFormat: "mp3" };
+        case "mute_video":
+          return { ...base, mode: "trim_audio", muteVideo: true, extractAudio: false };
+        case "convert_mp3":
+          return { ...base, mode: "convert", audioFormat: "mp3" };
+        case "convert_opus":
+          return { ...base, mode: "convert", audioFormat: "opus" };
+        case "convert_flac":
+          return { ...base, mode: "convert", audioFormat: "flac" };
+        case "convert_wav":
+          return { ...base, mode: "convert", audioFormat: "wav" };
+        case "normalize_audio":
+          return { ...base, mode: "trim_audio", loudnorm: true };
+        default:
+          return base;
+      }
+    },
+    []
+  );
+
+  const runBatchWith = useCallback(
+    async (batchItems: MediaInfo[], batchOptions: JobOptions) => {
+      if (batchItems.length === 0 || !tauriMode) return;
+      setIsProcessing(true);
+      setProgressMap({});
+      setResultMap({});
+      try {
+        const results = await invoke<JobResult[]>("start_batch", {
+          items: batchItems,
+          options: batchOptions,
+        });
+        const done = results.filter((r) => r.status === "done");
+        const saved = done.reduce((acc, r) => acc + Math.max(0, r.savedBytes), 0);
+        if (done.length > 0) {
+          showToast({
+            text:
+              saved > 0
+                ? `${t.doneToast} ${done.length}/${results.length} (${formatBytes(saved)} ${t.saved})`
+                : `${t.doneToast} ${done.length}/${results.length}`,
+            kind: saved > 0 ? "success" : "info",
+            revealPath: done[0].outputPath,
+          });
+        } else {
+          const err = results.find((r) => r.status === "error");
+          showToast({ text: err?.error || t.errorToast, kind: "error" });
+        }
+      } catch (e) {
+        showToast({ text: String(e), kind: "error" });
+      } finally {
+        setIsProcessing(false);
+      }
+    },
+    [showToast, t.doneToast, t.errorToast, t.saved, tauriMode]
+  );
+
+  const applyLaunchIntent = useCallback(
+    async (intent: LaunchIntent) => {
+      if (!tauriMode || !intent.paths || intent.paths.length === 0) return;
+      const probed = await invoke<MediaInfo[]>("probe_files", { paths: intent.paths });
+      if (probed.length === 0) return;
+
+      setItems((prev) => {
+        const existing = new Set(prev.map((p) => p.path));
+        const fresh = probed.filter((p) => !existing.has(p.path));
+        return [...prev, ...fresh];
+      });
+      setSelectedId(probed[0].id);
+      setMobilePane("stage");
+
+      const nextOptions = buildOptionsForAction(intent.action, DEFAULT_OPTIONS);
+      setOptions(nextOptions);
+
+      if (intent.autoRun) {
+        await runBatchWith(probed, nextOptions);
+      }
+    },
+    [buildOptionsForAction, runBatchWith, tauriMode]
+  );
+
+  useEffect(() => {
+    if (!tauriMode) return;
+    invoke<LaunchIntent | null>("take_launch_intent")
+      .then((intent) => {
+        if (intent) applyLaunchIntent(intent);
+      })
+      .catch(() => {});
+    const unlisten = listen<LaunchIntent>("launch-intent", (e) => {
+      applyLaunchIntent(e.payload);
+    });
+    return () => {
+      unlisten.then((f) => f());
+    };
+  }, [applyLaunchIntent, tauriMode]);
+
+  const handleToggleContextMenu = useCallback(
+    async (enabled: boolean) => {
+      if (!tauriMode) {
+        setContextMenuEnabled(enabled);
+        showToast({ text: t.desktopOnlyAction, kind: "info" });
+        return;
+      }
+      try {
+        const status = await invoke<boolean>("set_context_menu_enabled", { enabled });
+        setContextMenuEnabled(status);
+        showToast({
+          text: status ? t.explorerMenuEnabledToast : t.explorerMenuDisabledToast,
+          kind: "success",
+        });
+      } catch (e) {
+        showToast({ text: String(e), kind: "error" });
+      }
+    },
+    [showToast, t.desktopOnlyAction, t.explorerMenuDisabledToast, t.explorerMenuEnabledToast, tauriMode]
+  );
+
   const executeBatch = async () => {
     if (items.length === 0) return;
     if (!tauriMode) {
       showToast({ text: t.desktopOnlyAction, kind: "info" });
       return;
     }
-    setIsProcessing(true);
-    setProgressMap({});
-    setResultMap({});
-    try {
-      const results = await invoke<JobResult[]>("start_batch", { items, options });
-      const done = results.filter((r) => r.status === "done");
-      const saved = done.reduce((acc, r) => acc + Math.max(0, r.savedBytes), 0);
-      if (done.length > 0) {
-        showToast({
-          text: `${t.doneToast} ${done.length}/${results.length} (${formatBytes(saved)} ${t.saved})`,
-          kind: "success",
-          revealPath: done[0].outputPath,
-        });
-      } else {
-        const err = results.find((r) => r.status === "error");
-        showToast({ text: err?.error || t.errorToast, kind: "error" });
-      }
-    } catch (e) {
-      showToast({ text: String(e), kind: "error" });
-    } finally {
-      setIsProcessing(false);
-    }
+    await runBatchWith(items, options);
   };
 
   const handleStartBatch = () => {
@@ -434,6 +561,8 @@ export function App() {
         onLangChange={setLang}
         onInstallFfmpeg={handleInstallFfmpeg}
         isInstallingFfmpeg={isInstallingFfmpeg}
+        contextMenuEnabled={contextMenuEnabled}
+        onToggleContextMenu={handleToggleContextMenu}
       />
 
       {!hw.ffmpegAvailable && (hasAvItems || options.mode === "trim_audio") && (

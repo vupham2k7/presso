@@ -34,7 +34,7 @@ To keep the Windows `.exe` installer compact (~10 MB), Presso uses a hybrid side
 
 ## Download
 
-Grab the latest Windows installer (`Presso_0.2.0_x64-setup.exe`) or standalone portable executable (`presso.exe`) from [GitHub Releases](https://github.com/vupham2k7/presso/releases).
+Grab the latest Windows installer (`Presso_0.2.1_x64-setup.exe`) or standalone portable executable (`presso.exe`) from [GitHub Releases](https://github.com/vupham2k7/presso/releases).
 
 ## Build from Source
 

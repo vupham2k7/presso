@@ -449,6 +449,95 @@ fn ffmpeg_encode_still_image(
     Ok(bytes)
 }
 
+pub fn encode_image_to_target_size(
+    img: &DynamicImage,
+    target_fmt: ImageFormat,
+    target_bytes: usize,
+    base_quality: u8,
+    png_lossy: bool,
+    auto_downscale: bool,
+    filter: ResizeFilter,
+    ffmpeg_path: Option<&Path>,
+) -> Result<(Vec<u8>, u32, u32), ImageEngineError> {
+    let mut best_bytes = encode_image_bytes(img, target_fmt, base_quality, png_lossy, ffmpeg_path)?;
+    if best_bytes.len() <= target_bytes {
+        return Ok((best_bytes, img.width(), img.height()));
+    }
+
+    let is_lossy = matches!(target_fmt, ImageFormat::Jpeg | ImageFormat::Webp | ImageFormat::Avif);
+
+    // 1. For PNG, try lossy quantization before shrinking dimensions
+    if target_fmt == ImageFormat::Png && !png_lossy {
+        let q_bytes = encode_image_bytes(img, target_fmt, base_quality, true, ffmpeg_path)?;
+        if q_bytes.len() < best_bytes.len() {
+            best_bytes = q_bytes;
+        }
+        if best_bytes.len() <= target_bytes {
+            return Ok((best_bytes, img.width(), img.height()));
+        }
+    }
+
+    // 2. For lossy formats, binary search quality 15..=base_quality for highest quality <= target
+    if is_lossy {
+        let mut lo = 15u8;
+        let mut hi = base_quality.max(16);
+        let mut found: Option<Vec<u8>> = None;
+        for _ in 0..6 {
+            let mid = ((lo as u16 + hi as u16) / 2) as u8;
+            let candidate = encode_image_bytes(img, target_fmt, mid, png_lossy, ffmpeg_path)?;
+            if candidate.len() <= target_bytes {
+                found = Some(candidate);
+                lo = mid.saturating_add(1);
+            } else {
+                hi = mid.saturating_sub(1);
+                if candidate.len() < best_bytes.len() {
+                    best_bytes = candidate;
+                }
+            }
+            if lo > hi {
+                break;
+            }
+        }
+        if let Some(hit) = found {
+            return Ok((hit, img.width(), img.height()));
+        }
+    }
+
+    // 3. Auto-downscale dimensions iteratively until encoded bytes <= target_bytes
+    if auto_downscale {
+        let mut current = img.clone();
+        let effective_png_lossy = png_lossy || target_fmt == ImageFormat::Png;
+        let q_for_scale = if is_lossy { 72u8.min(base_quality) } else { base_quality };
+
+        for _ in 0..4 {
+            let cur_w = current.width();
+            let cur_h = current.height();
+            if cur_w <= 256 && cur_h <= 256 {
+                break;
+            }
+            let ratio = (target_bytes as f64 / best_bytes.len().max(1) as f64)
+                .sqrt()
+                .mul_add(0.93, 0.0)
+                .clamp(0.45, 0.88);
+            let next_w = ((cur_w as f64 * ratio).round() as u32).max(256.min(cur_w));
+            let next_h = ((cur_h as f64 * ratio).round() as u32).max(256.min(cur_h));
+            if next_w == cur_w && next_h == cur_h {
+                break;
+            }
+            current = resize_simd(current, next_w, next_h, filter)?;
+            let candidate =
+                encode_image_bytes(&current, target_fmt, q_for_scale, effective_png_lossy, ffmpeg_path)?;
+            best_bytes = candidate;
+            if best_bytes.len() <= target_bytes {
+                return Ok((best_bytes, next_w, next_h));
+            }
+        }
+        return Ok((best_bytes, current.width(), current.height()));
+    }
+
+    Ok((best_bytes, img.width(), img.height()))
+}
+
 pub fn process_image_file(
     input_path: &Path,
     options: &JobOptions,
@@ -469,13 +558,28 @@ pub fn process_image_file(
     let resized = resize_simd(transformed, dst_w, dst_h, options.resize.filter)?;
 
     let target_fmt = resolve_target_format(input_path, options.image_format);
-    let encoded = encode_image_bytes(
-        &resized,
-        target_fmt,
-        options.quality,
-        options.png_lossy,
-        ffmpeg_path,
-    )?;
+    let encoded = if let Some(target_mb) = options.target_size_mb {
+        let target_bytes = (target_mb.max(0.05) * 1024.0 * 1024.0).round() as usize;
+        let (bytes, _, _) = encode_image_to_target_size(
+            &resized,
+            target_fmt,
+            target_bytes,
+            options.quality,
+            options.png_lossy,
+            options.auto_downscale,
+            options.resize.filter,
+            ffmpeg_path,
+        )?;
+        bytes
+    } else {
+        encode_image_bytes(
+            &resized,
+            target_fmt,
+            options.quality,
+            options.png_lossy,
+            ffmpeg_path,
+        )?
+    };
 
     let output_path = resolve_output_path(
         input_path,
@@ -513,13 +617,28 @@ pub fn generate_image_preview(
     );
     let resized = resize_simd(transformed, dst_w, dst_h, options.resize.filter)?;
     let target_fmt = resolve_target_format(input_path, options.image_format);
-    let encoded = encode_image_bytes(
-        &resized,
-        target_fmt,
-        options.quality,
-        options.png_lossy,
-        ffmpeg_path,
-    )?;
+    let (encoded, final_w, final_h) = if let Some(target_mb) = options.target_size_mb {
+        let target_bytes = (target_mb.max(0.05) * 1024.0 * 1024.0).round() as usize;
+        encode_image_to_target_size(
+            &resized,
+            target_fmt,
+            target_bytes,
+            options.quality,
+            options.png_lossy,
+            options.auto_downscale,
+            options.resize.filter,
+            ffmpeg_path,
+        )?
+    } else {
+        let bytes = encode_image_bytes(
+            &resized,
+            target_fmt,
+            options.quality,
+            options.png_lossy,
+            ffmpeg_path,
+        )?;
+        (bytes, dst_w, dst_h)
+    };
 
     let after_bytes = encoded.len() as u64;
     let saved_percent = if before_bytes > 0 {
@@ -546,8 +665,8 @@ pub fn generate_image_preview(
         before_bytes,
         after_bytes,
         saved_percent,
-        after_width: dst_w,
-        after_height: dst_h,
+        after_width: final_w,
+        after_height: final_h,
         after_format: format_extension(target_fmt).to_ascii_uppercase(),
         after_data_url: data_url,
         elapsed_ms: start.elapsed().as_millis() as u64,
@@ -642,5 +761,31 @@ mod tests {
 
         let ico = encode_image_bytes(&rgba, ImageFormat::Ico, 85, false, None).unwrap();
         assert!(!ico.is_empty());
+    }
+
+    #[test]
+    fn test_image_target_size_solver_hits_target() {
+        let rgb = make_test_rgb(800, 600);
+        let baseline = encode_image_bytes(&rgb, ImageFormat::Jpeg, 95, false, None).unwrap();
+        let target = (baseline.len() / 3).max(4096);
+        let (encoded, w, h) = encode_image_to_target_size(
+            &rgb,
+            ImageFormat::Jpeg,
+            target,
+            95,
+            false,
+            true,
+            ResizeFilter::Lanczos3,
+            None,
+        )
+        .unwrap();
+        assert!(
+            encoded.len() <= target,
+            "expected encoded size {} <= target {} (final {}x{})",
+            encoded.len(),
+            target,
+            w,
+            h
+        );
     }
 }
